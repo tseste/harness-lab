@@ -10,7 +10,18 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from harness_lab.setup import HARNESSES, STATE, _relative, apply_setup, published_root
+from harness_lab.setup import BEGIN, END, HARNESSES, STATE, _relative, apply_setup, published_root
+
+
+LEGACY_CLAUDE_GUIDANCE = (
+    b"<!-- harness-lab:begin -->\n@.agent-setup/JUDGMENT.md\n"
+    b"For specialist routing, see `.agent-setup/ROUTING.md`. "
+    b"For production ML changes, use `.agent-setup/production-ml-working-agreement.md`.\n"
+    b"<!-- harness-lab:end -->\n"
+)
+LEGACY_HERMES_GUIDANCE = LEGACY_CLAUDE_GUIDANCE.replace(
+    b"@.agent-setup/JUDGMENT.md", b"Read `.agent-setup/JUDGMENT.md` for engineering guidance.",
+)
 
 
 class SetupTests(unittest.TestCase):
@@ -41,6 +52,74 @@ class SetupTests(unittest.TestCase):
                 after = {path.relative_to(project): path.read_bytes() for path in project.rglob("*") if path.is_file()}
                 self.assertEqual(before, after)
                 self.assertEqual(json.loads((project / STATE).read_bytes())["harnesses"][harness], first)
+
+    def test_claude_and_hermes_share_existing_claude_guidance_in_both_orders(self):
+        for first in ("claude-code", "hermes"):
+            second = "hermes" if first == "claude-code" else "claude-code"
+            legacy = LEGACY_CLAUDE_GUIDANCE if first == "claude-code" else LEGACY_HERMES_GUIDANCE
+            for old_install in (False, True):
+                for newline in (b"\n", b"\r\n"):
+                    with self.subTest(first=first, old_install=old_install, newline=newline), \
+                            tempfile.TemporaryDirectory() as temporary:
+                        project = Path(temporary)
+                        (project / ".git").mkdir()
+                        entry = project / "CLAUDE.md"
+                        local = b"Existing local guidance\r\nSecond local line\r\n"
+                        suffix = b"\r\nAdditional local guidance\r\n"
+                        entry.write_bytes(local)
+                        if old_install:
+                            with patch("harness_lab.setup._guidance", return_value=legacy):
+                                initial = apply_setup(project, first)
+                        else:
+                            initial = apply_setup(project, first)
+                        content = entry.read_bytes()
+                        prefix, block = content.split(BEGIN, 1)
+                        entry.write_bytes(prefix + (BEGIN + block).replace(b"\n", newline) + suffix)
+
+                        result = apply_setup(project, second)
+                        content = entry.read_bytes()
+                        self.assertTrue(content.startswith(prefix))
+                        self.assertTrue(prefix.startswith(local))
+                        self.assertTrue(content.endswith(suffix))
+                        block = content[len(prefix):-len(suffix)]
+                        normalized = block.replace(b"\r\n", b"\n")
+                        self.assertEqual(block, normalized.replace(b"\n", newline))
+                        self.assertIn(b"@.agent-setup/JUDGMENT.md\n", normalized)
+                        self.assertIn(b"When the import above is shown as literal text, read ", normalized)
+                        self.assertEqual(content.count(BEGIN), 1)
+                        self.assertEqual(content.count(END), 1)
+                        self.assertEqual(result["instructions"], "CLAUDE.md")
+                        self.assertFalse((project / "AGENTS.md").exists())
+                        self.assertFalse((project / ".hermes.md").exists())
+                        installed = json.loads((project / STATE).read_bytes())["harnesses"]
+                        digest = hashlib.sha256(normalized).hexdigest()
+                        self.assertEqual(installed[first], {**initial, "guidance_sha256": digest})
+                        self.assertEqual(installed[second], result)
+                        self.assertEqual(result["guidance_sha256"], digest)
+                        before = {path.relative_to(project): path.read_bytes()
+                                  for path in project.rglob("*") if path.is_file()}
+                        for harness in (first, second, first, second):
+                            self.assertEqual(apply_setup(project, harness), installed[harness])
+                        after = {path.relative_to(project): path.read_bytes()
+                                 for path in project.rglob("*") if path.is_file()}
+                        self.assertEqual(before, after)
+
+    def test_shared_claude_guidance_rejects_edits_even_to_an_unrecorded_legacy_block(self):
+        for changed in (LEGACY_CLAUDE_GUIDANCE, LEGACY_HERMES_GUIDANCE,
+                        LEGACY_CLAUDE_GUIDANCE.replace(b"JUDGMENT", b"LOCAL")):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as temporary:
+                project = Path(temporary)
+                (project / ".git").mkdir()
+                apply_setup(project, "claude-code")
+                entry = project / "CLAUDE.md"
+                entry.write_bytes(changed)
+                before = {path.relative_to(project): path.read_bytes()
+                          for path in project.rglob("*") if path.is_file()}
+                with self.assertRaisesRegex(ValueError, "managed guidance differs"):
+                    apply_setup(project, "hermes")
+                after = {path.relative_to(project): path.read_bytes()
+                         for path in project.rglob("*") if path.is_file()}
+                self.assertEqual(before, after)
 
     def test_conflict_prevents_partial_install(self):
         with tempfile.TemporaryDirectory() as temporary:

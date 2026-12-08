@@ -129,9 +129,15 @@ def _hermes_context(project: Path, fallback: str) -> str:
     return fallback
 
 
-def _guidance(harness: str) -> bytes:
-    guidance = (b"@.agent-setup/JUDGMENT.md" if harness == "claude-code" else
-                b"Read `.agent-setup/JUDGMENT.md` for engineering guidance.")
+def _guidance(harness: str, context: str | None = None) -> bytes:
+    read = b"Read `.agent-setup/JUDGMENT.md` for engineering guidance."
+    include = b"@.agent-setup/JUDGMENT.md"
+    # Hermes also loads CLAUDE.md, but does not expand Claude's @ imports.
+    if context == "CLAUDE.md":
+        guidance = (include + b"\nWhen the import above is shown as literal text, read "
+                    b"`.agent-setup/JUDGMENT.md` for engineering guidance.")
+    else:
+        guidance = include if harness == "claude-code" else read
     return (BEGIN + b"\n" + guidance + b"\nFor specialist routing, see `.agent-setup/ROUTING.md`. "
             b"For production ML changes, use `.agent-setup/production-ml-working-agreement.md`.\n" + END + b"\n")
 
@@ -198,12 +204,35 @@ def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = Non
     context = _hermes_context(project, host["instructions"]) if harness == "hermes" else host["instructions"]
     entry_path = _safe_destination(project, context)
     original = entry_path.read_bytes() if entry_path.exists() else b""
-    block = _guidance(harness)
+    block = _guidance(harness, context)
     if BEGIN in original or END in original:
-        if (original.count(BEGIN) != 1 or original.count(END) != 1 or
-                block not in original.replace(b"\r\n", b"\n")):
-            conflicts.append(context + " (managed guidance differs)")
+        normalized = original.replace(b"\r\n", b"\n")
         updated = original
+        if original.count(BEGIN) != 1 or original.count(END) != 1:
+            conflicts.append(context + " (managed guidance differs)")
+        elif block not in normalized:
+            matched_installations = []
+            if context == "CLAUDE.md":
+                for prior in ("claude-code", "hermes"):
+                    candidate = _guidance(prior)
+                    if candidate not in normalized:
+                        continue
+                    digest = sha256(candidate)
+                    matched_installations = [
+                        item for item in state.get("harnesses", {}).values()
+                        if item.get("instructions") == context and item.get("guidance_sha256") == digest
+                    ]
+                    if matched_installations:
+                        break
+            if not matched_installations:
+                conflicts.append(context + " (managed guidance differs)")
+            else:
+                start = original.index(BEGIN)
+                end = original.index(END) + len(END)
+                newline = b"\r\n" if original[start:].startswith(BEGIN + b"\r\n") else b"\n"
+                updated = original[:start] + block.removesuffix(b"\n").replace(b"\n", newline) + original[end:]
+                for item in matched_installations:
+                    item["guidance_sha256"] = sha256(block)
     else:
         separator = b"" if not original or original.endswith(b"\n\n") else (b"\n" if original.endswith(b"\n") else b"\n\n")
         updated = original + separator + block
