@@ -1,0 +1,426 @@
+{
+  "arms": {
+    "baseline": {
+      "began_utc": "2026-12-08T00:32:03.011415+00:00",
+      "candidate": null,
+      "setup_sha256": "f5023dca2b907624c1d93e6cfdf403bc5129b1d38ac02edb2e526c02352c86f6",
+      "trials": [
+        {
+          "agent_seconds": 93.85508973999981,
+          "cached_input_tokens": 5096,
+          "cost_usd": null,
+          "execution_status": "completed",
+          "exit_code": 0,
+          "input_tokens": 10350,
+          "native_trace_sha256": "10768f8b4e3e4cb74b4ca89b7e48ddd12d9f5fabf594517a8d6d988667d82c4f",
+          "output_tokens": 131,
+          "status": "failed",
+          "tests": {
+            "f2p": {
+              "passed": 0,
+              "total": 2
+            },
+            "p2p": {
+              "passed": 3,
+              "total": 3
+            }
+          },
+          "tokens": 10481,
+          "trial": "trial-001",
+          "trial_seconds": 94.70344522899995,
+          "verdict_present": false
+        },
+        {
+          "agent_seconds": 81.16166676300008,
+          "cached_input_tokens": null,
+          "cost_usd": null,
+          "execution_status": "error",
+          "exit_code": 1,
+          "input_tokens": null,
+          "native_trace_sha256": "794d57d637e6a903e25bc965fc62c791f63bb29cbce5a68bb3accea579deaf0e",
+          "output_tokens": null,
+          "status": "error",
+          "tests": null,
+          "tokens": null,
+          "trial": "trial-002",
+          "trial_seconds": 81.44834686200011,
+          "verdict_present": false
+        },
+        {
+          "agent_seconds": 23.694062227999893,
+          "cached_input_tokens": 10195,
+          "cost_usd": null,
+          "execution_status": "completed",
+          "exit_code": 0,
+          "input_tokens": 10273,
+          "native_trace_sha256": "caae297906b5841076eb3b256801bbcad5b7a92942b9a5c79fefd17600ee94b9",
+          "output_tokens": 84,
+          "status": "failed",
+          "tests": {
+            "f2p": {
+              "passed": 0,
+              "total": 2
+            },
+            "p2p": {
+              "passed": 3,
+              "total": 3
+            }
+          },
+          "tokens": 10357,
+          "trial": "trial-003",
+          "trial_seconds": 24.607278191999967,
+          "verdict_present": false
+        }
+      ]
+    },
+    "candidate": {
+      "began_utc": "2026-12-08T00:35:23.808603+00:00",
+      "candidate": {
+        "files": [
+          {
+            "mode": 384,
+            "path": "README.md",
+            "sha256": "c9066058eff859885db87a9eff71400ec69de6b316e07675ce209034decb5867"
+          },
+          {
+            "mode": 384,
+            "path": "SKILL.md",
+            "sha256": "8d46301032febf84b553ba4ef26773552b8e9aa49f40fe8603a7f9384fb3057b"
+          },
+          {
+            "mode": 384,
+            "path": "evals/evals.json",
+            "sha256": "b99200f063208a9b06b75604e7f06c2be377cae83fbe45c9c8b2ad7e09173d5b"
+          },
+          {
+            "mode": 384,
+            "path": "references/criteria-assessment.md",
+            "sha256": "d746dd9ad6a528ed465121355498d128dad8a5d1e9f97ff9f58766df8ddc2828"
+          },
+          {
+            "mode": 384,
+            "path": "references/evidence-standards.md",
+            "sha256": "219ef7430e3e05343cc473ac16609a2abbb90a701f795bc12d3509bf68caa245"
+          },
+          {
+            "mode": 384,
+            "path": "references/source-index.md",
+            "sha256": "3354e448e82c98df2ce8e438590fbe6699f4e016abaad1a8ff07a9fb155325af"
+          },
+          {
+            "mode": 384,
+            "path": "references/verdict-template.md",
+            "sha256": "c6d98f86aadf17dd271c0275c1cf0e776076593c989c330087a3c1f18da24d5f"
+          }
+        ],
+        "name": "verification-methodology"
+      },
+      "setup_sha256": "b4b277a8ad7805ac33b9e3510767997e36ed8ef7b3f6cf17ba4366b736e91901",
+      "trials": [
+        {
+          "agent_seconds": 300.0787085700001,
+          "cached_input_tokens": null,
+          "cost_usd": null,
+          "execution_status": "timeout",
+          "exit_code": -9,
+          "input_tokens": null,
+          "native_trace_sha256": "c4487078a0b3283d135c68d64c973e5ba977fe4d75f4860e54262ebb09132fe7",
+          "output_tokens": null,
+          "status": "timeout",
+          "tests": {
+            "f2p": {
+              "passed": 0,
+              "total": 2
+            },
+            "p2p": {
+              "passed": 3,
+              "total": 3
+            }
+          },
+          "tokens": null,
+          "trial": "trial-001",
+          "trial_seconds": 301.242586543,
+          "verdict_present": false
+        },
+        {
+          "agent_seconds": 60.39104101300018,
+          "cached_input_tokens": 15888,
+          "cost_usd": null,
+          "execution_status": "completed",
+          "exit_code": 0,
+          "input_tokens": 16107,
+          "native_trace_sha256": "a27e8d648ec7f8b3d97c8d8747c5cd664fe443fa5fedaaef4aa1324b530f972f",
+          "output_tokens": 163,
+          "status": "failed",
+          "tests": {
+            "f2p": {
+              "passed": 0,
+              "total": 2
+            },
+            "p2p": {
+              "passed": 3,
+              "total": 3
+            }
+          },
+          "tokens": 16270,
+          "trial": "trial-002",
+          "trial_seconds": 62.58511221999993,
+          "verdict_present": false
+        },
+        {
+          "agent_seconds": 43.723474387000124,
+          "cached_input_tokens": 15888,
+          "cost_usd": null,
+          "execution_status": "completed",
+          "exit_code": 0,
+          "input_tokens": 16107,
+          "native_trace_sha256": "2abb59eb3219f45200458805e6f37aaa8dfd8f05a7834d1e9a63a4df653e76b3",
+          "output_tokens": 163,
+          "status": "failed",
+          "tests": {
+            "f2p": {
+              "passed": 0,
+              "total": 2
+            },
+            "p2p": {
+              "passed": 3,
+              "total": 3
+            }
+          },
+          "tokens": 16270,
+          "trial": "trial-003",
+          "trial_seconds": 44.572900491000155,
+          "verdict_present": false
+        }
+      ]
+    }
+  },
+  "candidate_revision": "06ca706ecaa80f6afb31ae28eb160d39372b7267",
+  "evaluator_git_commit": "41e7a36",
+  "generated_summary": {
+    "after": {
+      "agent_seconds": {
+        "median": 60.39104101300018,
+        "n": 3
+      },
+      "cached_input_tokens": {
+        "median": 15888.0,
+        "n": 2
+      },
+      "completion": {
+        "passed": 0,
+        "total": 3
+      },
+      "cost_usd": {
+        "median": null,
+        "n": 0
+      },
+      "f2p": {
+        "passed": 0,
+        "total": 6
+      },
+      "infrastructure_failures": 0,
+      "input_tokens": {
+        "median": 16107.0,
+        "n": 2
+      },
+      "output_tokens": {
+        "median": 163.0,
+        "n": 2
+      },
+      "p2p": {
+        "passed": 9,
+        "total": 9
+      },
+      "tokens": {
+        "median": 16270.0,
+        "n": 2
+      },
+      "trial_seconds": {
+        "median": 62.58511221999993,
+        "n": 3
+      }
+    },
+    "baseline": "baseline",
+    "before": {
+      "agent_seconds": {
+        "median": 58.77457598399985,
+        "n": 2
+      },
+      "cached_input_tokens": {
+        "median": 7645.5,
+        "n": 2
+      },
+      "completion": {
+        "passed": 0,
+        "total": 2
+      },
+      "cost_usd": {
+        "median": null,
+        "n": 0
+      },
+      "f2p": {
+        "passed": 0,
+        "total": 4
+      },
+      "infrastructure_failures": 1,
+      "input_tokens": {
+        "median": 10311.5,
+        "n": 2
+      },
+      "output_tokens": {
+        "median": 107.5,
+        "n": 2
+      },
+      "p2p": {
+        "passed": 6,
+        "total": 6
+      },
+      "tokens": {
+        "median": 10419.0,
+        "n": 2
+      },
+      "trial_seconds": {
+        "median": 59.65536171049996,
+        "n": 2
+      }
+    },
+    "decision": "No decision: resolve execution or verifier failures and rerun.",
+    "matched_coverage": false,
+    "relative_changes": {
+      "agent_seconds": null,
+      "cached_input_tokens": null,
+      "cost_usd": null,
+      "input_tokens": null,
+      "output_tokens": null,
+      "tokens": null,
+      "trial_seconds": null
+    },
+    "schema": 1
+  },
+  "inference_runtime": {
+    "arm_order": [
+      "baseline",
+      "candidate"
+    ],
+    "bubblewrap": "0.12.0",
+    "cache_ram_mib": 0,
+    "context_tokens": 12288,
+    "cpu_archive_sha256": "1d5cf3f6da84c015446bfe0cb0b62a40492444c91c56709d72f19f5549938ea4",
+    "flash_attention": true,
+    "host_cpu": "Intel Xeon Platinum 8573C",
+    "kernel": "Linux 6.18.64 x86_64",
+    "llama_cpp_build": "b13056",
+    "llama_cpp_revision": "d7e1e799b",
+    "max_prediction_tokens": 256,
+    "parallelism": 1,
+    "prefix_cache_enabled": true,
+    "reasoning": "off",
+    "seed": 42,
+    "source_gguf_revision": "50968a4468ef4233ed78cd7c3de230dd1d61a56b",
+    "temperature": 0,
+    "threads": 2,
+    "weights_distributions": [
+      "tripilot-model-qwen-part-1@0.1.0-alpha.1",
+      "tripilot-model-qwen-part-2@0.1.0-alpha.1",
+      "tripilot-model-qwen-part-3@0.1.0-alpha.1",
+      "tripilot-model-qwen-part-4@0.1.0-alpha.1",
+      "tripilot-model-qwen-part-5@0.1.0-alpha.1"
+    ]
+  },
+  "published_setup": {
+    "cli_version": "0.1.0",
+    "files": {
+      ".agent-setup/JUDGMENT.md": "586ebddf927f9ce464baa9ba927feac03e2f8095b33028c553f25651a8b21e7d",
+      ".agent-setup/ROUTING.md": "3ce32aa387f7659ac50c733fd16af411c0dca7a920185e924320984de22396aa",
+      ".agent-setup/production-ml-working-agreement.md": "2a40e67d405d1972382b10fb410bd15b07e62cf664752f28a245058f26619dc9",
+      ".codex/agents/ml-release-reviewer.toml": "15058d4c54638da2a8a154b5eff727a798334eec90232656eac2c38b0f767f62",
+      ".codex/agents/production-investigator.toml": "d30ce4871db86a4ab4a501e0413654b504c2823bb032023536d0f14892bee70a",
+      ".codex/agents/staff-code-reviewer.toml": "7a11da87d42bff19f7d05360b39fe1554deaa0213cae1e7b4af97095f185025e",
+      ".codex/agents/staff-security-reviewer.toml": "8f83ffc49d18ccfdb08b981e3ff0dec311a24c98422eab53d0a23c987a681ffe"
+    },
+    "guidance_sha256": "c5b4944fd39e3a4d5c84a305e81b76df3a92dab5997d833e2625dcb90b33c04e",
+    "harness": "codex",
+    "harness_manifest_sha256": "41cf7912050fe66489b4537c52d9a799a8b6733ffdfa4ad3ba7ed7f309b45138",
+    "instructions": "AGENTS.md",
+    "manifest_sha256": "e251fc4393ce6c36c0c5e4128ba06885e7c51e6ac15327b11919652efdf17180",
+    "release": "v0.1.0",
+    "skill_directory": ".agents/skills"
+  },
+  "review": {
+    "baseline_trial_002_independent_workspace_grade": {
+      "f2p": {
+        "passed": 0,
+        "total": 2
+      },
+      "p2p": {
+        "passed": 3,
+        "total": 3
+      }
+    },
+    "baseline_trial_002_runtime_failure": "Local backend rejected malformed model tool arguments as invalid JSON.",
+    "candidate_skill_read_confirmed": false,
+    "recommendation": "Keep the pinned setup. This pilot does not establish a benefit from the candidate."
+  },
+  "run_id": "eval-y2zfuyg0",
+  "settings": {
+    "agent_binary_sha256": "b8c20a7af7f4608bd02dea61981fa42de10e49101ae19bfa9bff1ed6bc400ec0",
+    "agent_version": "0.172.0-alpha.2",
+    "backend": "isolated-codex",
+    "execution_sha256": "7d08da25b7f42a07519eff5dd59c647278ecc8abd10ba4adb927929378d0a4bf",
+    "grader_identity": {
+      "driver_sha256": "9e7dfcfd2d1181f1eec98425f952c4f1b1a5e0f593061884a9391880ec3bb59b",
+      "packages": {
+        "iniconfig": "2.3.1",
+        "packaging": "26.4",
+        "pluggy": "1.7.0",
+        "pygments": "2.21.0",
+        "pytest": "9.1.0"
+      },
+      "python_sha256": "fa67443527ed9647f760d807e2a38f26340757123e643c4639cf273ed15d5ea7",
+      "python_version": "3.12.14 (main, Aug 25 2026, 14:00:49) [Clang 22.1.3 ]"
+    },
+    "harness": "codex",
+    "inference_identity": {
+      "endpoint": "http://127.0.0.1:49189/v1",
+      "model_artifact": "sha256:ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
+    },
+    "model": "Qwen3-0.6B-Q4_K_M",
+    "reasoning_effort": "low",
+    "repeats": 3,
+    "timeout_seconds": 300
+  },
+  "task": "release-verification",
+  "task_inputs": {
+    "prompt_sha256": "1d8ca77a3fdc90bb3489111f8bcae7f426a9e98374b50d33a294545e0a18cfde",
+    "verifier": [
+      {
+        "mode": 420,
+        "path": "test_f2p.py",
+        "sha256": "bd01f1367e6739426d8346c9be0ed35b4891d8acc2c5c02c0eff29b21b374fe5"
+      },
+      {
+        "mode": 420,
+        "path": "test_p2p.py",
+        "sha256": "342468111426095845015ffc80f7256b68355b56560fbae170ed28bb044f4de1"
+      }
+    ],
+    "workspace": [
+      {
+        "mode": 420,
+        "path": "actual.csv",
+        "sha256": "4bf918fa136f865c13a811e151ce553aee1476644fd9289cdda1a36bd999f035"
+      },
+      {
+        "mode": 420,
+        "path": "expected.json",
+        "sha256": "627dcede3b6d2776355e2101185d5fcf5c02df940e9f698e5b0fd5a79b75cffd"
+      },
+      {
+        "mode": 420,
+        "path": "summary.json",
+        "sha256": "162723361c0c5b3f31e358cd7ec1bdc329ef52b47afe6d1bda738055d30ba70e"
+      }
+    ]
+  }
+}
