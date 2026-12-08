@@ -7,7 +7,7 @@ curl -fsSL https://raw.githubusercontent.com/tseste/harness-lab/main/install.sh 
 harness-lab setup codex
 ```
 
-Run setup inside your project. It also supports `claude-code`, `opencode`, and `hermes`. Install your harness separately. The bootstrap requires Python 3.11 or newer.
+Run setup inside your project. It also supports `claude-code`, `opencode`, and `hermes`. Install your harness separately. The installer obtains `uv` and a compatible Python runtime when needed.
 
 The installer selects the latest stable GitHub release, or `main` when no release exists, then pins the installation to an exact commit. To select a version explicitly:
 

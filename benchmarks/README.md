@@ -2,6 +2,8 @@
 
 Install Harness Lab and the Codex CLI. Measured execution currently supports Codex on Linux, with bubblewrap user/PID/network namespaces and a Responses-compatible endpoint.
 
+From a checkout, prefix CLI commands with `uv run --extra eval`.
+
 ```bash
 export HARNESS_LAB_INFERENCE_URL=https://api.openai.com/v1
 export HARNESS_LAB_INFERENCE_API_KEY=...

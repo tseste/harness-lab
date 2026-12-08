@@ -1,2 +1,0 @@
-recursive-include setups *.json *.md *.toml *.py
-recursive-include benchmarks/serving *

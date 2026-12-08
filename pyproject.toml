@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
 
 [project]
 name = "harness-lab"
@@ -15,9 +15,44 @@ eval = ["pytest==9.1.0"]
 [project.scripts]
 harness-lab = "harness_lab.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
-namespaces = false
+[dependency-groups]
+dev = ["PyYAML>=6,<7"]
 
-[tool.setuptools.package-data]
-harness_lab = ["data/**/*"]
+[tool.hatch.build]
+exclude = ["**/__pycache__", "**/.pytest_cache", "**/*.py[cod]"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/pyproject.toml",
+  "/uv.lock",
+  "/README.md",
+  "/src/harness_lab",
+  "/setups",
+  "/benchmarks/serving",
+  "/scripts/validate.py",
+  "/tests",
+]
+
+[tool.hatch.build.targets.wheel]
+dev-mode-dirs = ["src"]
+only-include = [
+  "src/harness_lab",
+  "setups/manifest.json",
+  "setups/codex.json",
+  "setups/claude-code.json",
+  "setups/opencode.json",
+  "setups/hermes.json",
+  "setups/JUDGMENT.md",
+  "setups/ROUTING.md",
+  "setups/production-ml-working-agreement.md",
+  "setups/codex",
+  "setups/claude-code",
+  "setups/opencode",
+  "setups/hermes",
+  "benchmarks/serving",
+]
+
+[tool.hatch.build.targets.wheel.sources]
+src = ""
+setups = "harness_lab/data/published/setups"
+benchmarks = "harness_lab/data/benchmarks"
