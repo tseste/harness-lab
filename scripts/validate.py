@@ -33,8 +33,16 @@ def main():
     assert len(alternatives) == 8 and {r["dropped_id"] for r in alternatives} == dropped
     assert all(set(r["replacement_ids"]) <= kept for r in alternatives)
     subprocess.run([sys.executable, str(ROOT / "agent-stack" / "build.py"), "--check"], check=True)
+    subprocess.run([sys.executable, str(ROOT / "setups" / "build.py"), "--check"], check=True)
     checked_links = 0
-    for p in ROOT.rglob("*.md"):
+    # Check tracked and new authored documents, without walking ignored run
+    # archives, environments, source downloads, or packaging output.
+    markdown = subprocess.run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.md"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout.split("\0")
+    for name in sorted(set(markdown) - {""}):
+        p = ROOT / name
         if any(part in {"sources", ".git"} for part in p.relative_to(ROOT).parts):
             continue
         for target in re.findall(r"\]\(([^)]+)\)", p.read_text()):
@@ -47,7 +55,7 @@ def main():
                 continue
             assert (p.parent / target).exists(), (p, target)
             checked_links += 1
-    print(f"OK: 50 scenarios/results match original hashes; 42 kept/8 dropped; routing complete; generated adapters match role and skill bindings; {checked_links} local links resolve.")
+    print(f"OK: 50 scenarios/results match original hashes; 42 kept/8 dropped; routing complete; generated adapters match role and skill bindings; published setup hashes match; {checked_links} local links resolve.")
     print("This validates archival integrity and syntax, not skill efficacy or host compatibility.")
 
 if __name__ == "__main__":
