@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "harness": "opencode",
+  "instructions": "AGENTS.md",
+  "skill_directory": ".opencode/skills",
+  "requires_git_root": false,
+  "files": [
+    {
+      "source": "agent-stack/opencode-v2/ml-release-reviewer.md",
+      "target": ".opencode/agents/ml-release-reviewer.md",
+      "sha256": "34330aecfe154a6ab43a44ead6443b59ef583fd9d21cd217c816319d7bf98a6f"
+    },
+    {
+      "source": "agent-stack/opencode-v2/production-investigator.md",
+      "target": ".opencode/agents/production-investigator.md",
+      "sha256": "39f9c525505db5f238ddc509fb95ff8542356886be61b23afe1c02d467760dae"
+    },
+    {
+      "source": "agent-stack/opencode-v2/staff-code-reviewer.md",
+      "target": ".opencode/agents/staff-code-reviewer.md",
+      "sha256": "72666396bfbfe98897b62d3279a348412d8e1b27e3324b78fe673b5e84a27037"
+    },
+    {
+      "source": "agent-stack/opencode-v2/staff-security-reviewer.md",
+      "target": ".opencode/agents/staff-security-reviewer.md",
+      "sha256": "1f6736f5f0b6955a6cac65a0781f9fcc8b31b5f235a5fc06e3834fc875a95fb7"
+    }
+  ]
+}

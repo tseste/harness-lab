@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "harness": "hermes",
+  "instructions": "AGENTS.md",
+  "skill_directory": ".hermes/skills",
+  "requires_git_root": true,
+  "files": [
+    {
+      "source": "agent-stack/hermes/ml-release-reviewer/SKILL.md",
+      "target": ".hermes/skills/ml-release-reviewer/SKILL.md",
+      "sha256": "aa916cfef89a79cc0a34a648658abb4cf23919f5c0a17143d8660566bfae38d1"
+    },
+    {
+      "source": "agent-stack/hermes/production-investigator/SKILL.md",
+      "target": ".hermes/skills/production-investigator/SKILL.md",
+      "sha256": "42f92be9cd4172e1aec35bd478a586c04ac8bc6de50ce2fffd1a4226c5128f7b"
+    },
+    {
+      "source": "agent-stack/hermes/staff-code-reviewer/SKILL.md",
+      "target": ".hermes/skills/staff-code-reviewer/SKILL.md",
+      "sha256": "109525e20c7469ffd56c44aedeec875cb59c20a0e53ad1d6ea88ba438b5a6299"
+    },
+    {
+      "source": "agent-stack/hermes/staff-security-reviewer/SKILL.md",
+      "target": ".hermes/skills/staff-security-reviewer/SKILL.md",
+      "sha256": "119ba099cf6382b91f87c84b57bd3de5dea42b5812f64e5f9876d1a26ad5b567"
+    }
+  ]
+}

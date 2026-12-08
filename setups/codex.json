@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "harness": "codex",
+  "instructions": "AGENTS.md",
+  "skill_directory": ".agents/skills",
+  "requires_git_root": false,
+  "files": [
+    {
+      "source": "agent-stack/codex/ml-release-reviewer.toml",
+      "target": ".codex/agents/ml-release-reviewer.toml",
+      "sha256": "15058d4c54638da2a8a154b5eff727a798334eec90232656eac2c38b0f767f62"
+    },
+    {
+      "source": "agent-stack/codex/production-investigator.toml",
+      "target": ".codex/agents/production-investigator.toml",
+      "sha256": "d30ce4871db86a4ab4a501e0413654b504c2823bb032023536d0f14892bee70a"
+    },
+    {
+      "source": "agent-stack/codex/staff-code-reviewer.toml",
+      "target": ".codex/agents/staff-code-reviewer.toml",
+      "sha256": "7a11da87d42bff19f7d05360b39fe1554deaa0213cae1e7b4af97095f185025e"
+    },
+    {
+      "source": "agent-stack/codex/staff-security-reviewer.toml",
+      "target": ".codex/agents/staff-security-reviewer.toml",
+      "sha256": "8f83ffc49d18ccfdb08b981e3ff0dec311a24c98422eab53d0a23c987a681ffe"
+    }
+  ]
+}

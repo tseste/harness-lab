@@ -1,0 +1,8 @@
+include setups/*.json
+include production-ml-working-agreement.md
+include agent-stack/JUDGMENT.md agent-stack/ROUTING.md
+recursive-include agent-stack/codex *.toml
+recursive-include agent-stack/claude *.md
+recursive-include agent-stack/opencode-v2 *.md
+recursive-include agent-stack/hermes *.md
+recursive-include src/harness_lab/data *
