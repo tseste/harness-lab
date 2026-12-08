@@ -125,5 +125,82 @@ class EvaluationTests(unittest.TestCase):
             self.assertTrue(report["decision"].startswith("No decision"))
 
 
+class ReportDecisionTests(unittest.TestCase):
+    @staticmethod
+    def row(f2p, status="failed", p2p=3, **metrics):
+        return {"status": status, "tests": {"f2p": {"passed": f2p, "total": 3},
+                                            "p2p": {"passed": p2p, "total": 3}},
+                "trial_seconds": 10, **metrics}
+
+    def report(self, before, after):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            meta = {"task": "serving", "task_inputs": {}, "settings": {
+                "harness": "codex", "backend": "isolated-codex", "model": "test"}}
+            render_report(root, root / "baseline", meta, before, meta, after)
+            return json.loads((root / "report.json").read_text()), (root / "report.md").read_text()
+
+    def test_unmatched_trials_show_arm_counts_without_a_comparative_decision(self):
+        before = [self.row(0, tokens=10), self.row(3, status="passed", tokens=30)]
+        after = [self.row(3, status="passed", tokens=5)]
+        report, markdown = self.report(before, after)
+        self.assertTrue(report["decision"].startswith("No comparative decision"))
+        self.assertIn("matching trial coverage", report["decision"])
+        self.assertFalse(report["matched_coverage"])
+        self.assertEqual(report["before"]["infrastructure_failures"], 0)
+        self.assertEqual(report["after"]["infrastructure_failures"], 0)
+        self.assertIn("Coverage: 2 baseline and 1 candidate trials.", markdown)
+        self.assertIn("| Task completion | 1/2 (50.0%) | 1/1 (100.0%) | N/A |", markdown)
+        self.assertIn("| New behavior (F2P) | 3/6 (50.0%) | 3/3 (100.0%) | N/A |", markdown)
+        self.assertIn("| Median total tokens | 20 (n=2) | 5 (n=1) | N/A |", markdown)
+        self.assertTrue(all(change is None for change in report["relative_changes"].values()))
+
+    def test_equal_incomplete_completion_does_not_hide_f2p_regression(self):
+        report, markdown = self.report([self.row(1), self.row(2)], [self.row(0), self.row(0)])
+        self.assertEqual(report["before"]["completion"], {"passed": 0, "total": 2})
+        self.assertEqual(report["after"]["completion"], {"passed": 0, "total": 2})
+        self.assertEqual(report["decision"], "Keep the baseline. The candidate regressed new behavior (F2P).")
+        self.assertIn("| New behavior (F2P) | 3/6 (50.0%) | 0/6 (0.0%) | -50.0 pp |", markdown)
+
+    def test_partial_f2p_gain_does_not_claim_a_reliable_task_solution(self):
+        report, _ = self.report([self.row(0), self.row(0)], [self.row(1), self.row(2)])
+        self.assertIn("Candidate improved new behavior (F2P)", report["decision"])
+        self.assertIn("task completion tied below full", report["decision"])
+        self.assertIn("Neither setup demonstrated a reliable solution", report["decision"])
+
+    def test_competing_correctness_changes_name_both_directions(self):
+        partial = [self.row(2), self.row(2)]
+        one_complete = [self.row(3, status="passed"), self.row(0)]
+        cases = ((partial, one_complete, "new behavior (F2P)", "task completion"),
+                 (one_complete, partial, "task completion", "new behavior (F2P)"),
+                 ([self.row(1), self.row(1)],
+                  [self.row(3, status="passed"), self.row(2, p2p=2)],
+                  "existing behavior (P2P)", "task completion, new behavior (F2P)"))
+        for before, after, regressed, improved in cases:
+            with self.subTest(regressed=regressed):
+                report, _ = self.report(before, after)
+                self.assertEqual(report["decision"],
+                                 f"Keep the baseline. The candidate regressed {regressed} despite improving {improved}.")
+
+    def test_full_correctness_and_completion_improvement_retain_pilot_limits(self):
+        passed = [self.row(3, status="passed")]
+        for before, expected in (([self.row(2)], "Candidate improved this task in this pilot"),
+                                 (passed, "Both setups achieved full correctness")):
+            with self.subTest(expected=expected):
+                report, _ = self.report(before, passed)
+                self.assertTrue(report["decision"].startswith(expected))
+
+    def test_graded_timeout_is_incomplete_and_partial_usage_has_no_delta(self):
+        before = [self.row(3, status="timeout", tokens=100), self.row(3, status="timeout", tokens=100)]
+        after = [self.row(3, status="timeout", tokens=50), self.row(3, status="timeout")]
+        report, markdown = self.report(before, after)
+        self.assertEqual(report["after"]["completion"], {"passed": 0, "total": 2})
+        self.assertIn("Correctness tied below full completion", report["decision"])
+        self.assertEqual(report["after"]["tokens"], {"median": 50, "n": 1})
+        self.assertIsNone(report["relative_changes"]["tokens"])
+        self.assertIsNone(report["after"]["cost_usd"]["median"])
+        self.assertIn("| Median total tokens | 100 (n=2) | 50 (n=1) | N/A |", markdown)
+
+
 if __name__ == "__main__":
     unittest.main()

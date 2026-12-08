@@ -277,13 +277,28 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
     def rate(value):
         return value["passed"] / value["total"] if value["total"] else None
     ar, br = rate(a["completion"]), rate(b["completion"])
-    ap, bp = rate(a["p2p"]), rate(b["p2p"])
-    if not complete or ar is None or br is None or ap is None or bp is None:
+    correctness = (("completion", "task completion"), ("f2p", "new behavior (F2P)"),
+                   ("p2p", "existing behavior (P2P)"))
+    available = all(rate(summary[key]) is not None for summary in (a, b) for key, _ in correctness)
+    regressed = [label for key, label in correctness
+                 if available and rate(b[key]) < rate(a[key])]
+    improved = [label for key, label in correctness
+                if available and rate(b[key]) > rate(a[key])]
+    # Comparable coverage comes first; no correctness gain cancels a regression.
+    if not complete:
         decision = "No decision: resolve execution or verifier failures and rerun."
-    elif br < ar or bp < ap:
-        decision = "Keep the baseline: the candidate regressed correctness."
+    elif not matched:
+        decision = "No comparative decision. Rerun with matching trial coverage."
+    elif not available:
+        decision = "No decision. Complete correctness results are required for both setups."
+    elif regressed:
+        decision = "Keep the baseline. The candidate regressed " + ", ".join(regressed)
+        decision += (" despite improving " + ", ".join(improved) if improved else "") + "."
     elif br > ar:
         decision = "Candidate improved this task in this pilot; confirm on more tasks before adoption."
+    elif improved:
+        decision = ("Candidate improved " + ", ".join(improved) + ", but task completion tied below full. "
+                    "Neither setup demonstrated a reliable solution on this task.")
     elif ar == br == 1:
         decision = "Both setups achieved full correctness; review the measured efficiency tradeoffs before adoption."
     else:
