@@ -105,6 +105,18 @@ pathlib.Path('/workspace/proof').write_text('isolated')
             with self.subTest(attack=attack), self.assertRaises(ValueError):
                 validate_request({**valid, **attack}, 'allowed')
 
+    @unittest.skipUnless(shutil.which('codex'), 'CLI required')
+    def test_binary_hash_mismatch_fails_before_inference(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'workspace').mkdir()
+            (root / 'profile').mkdir()
+            with patch.dict(os.environ, {'HARNESS_LAB_INFERENCE_URL': 'http://127.0.0.1:1/v1'}):
+                with self.assertRaisesRegex(ValueError, 'binary hash differs'):
+                    execute_trial(workspace=root / 'workspace', prompt='Do not run.',
+                                  profile=root / 'profile', output=root / 'output',
+                                  settings={'model': 'fixture-model', 'agent_binary_sha256': '0' * 64})
+
     @unittest.skipUnless(shutil.which('bwrap'), 'bubblewrap is required')
     def test_runtime_mount_masks_installed_benchmark_data(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -187,6 +199,7 @@ pathlib.Path('/workspace/proof').write_text('isolated')
                                            settings={'model': 'fixture-model', 'timeout_seconds': 30})
                 self.assertEqual(result['status'], 'completed',
                                  (root / 'output/events.jsonl').read_text())
+                self.assertEqual(len(result['provenance']['agent_binary_sha256']), 64)
                 self.assertEqual(result['input_tokens'], 14)
                 self.assertEqual(result['output_tokens'], 6)
                 self.assertEqual((root / 'workspace/fixture-proof').read_text(), 'isolated')

@@ -28,6 +28,11 @@ class BuildPublished(build_py):
             destination = published / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, destination)
+        benchmarks = Path(self.build_lib) / "harness_lab/data/benchmarks"
+        if benchmarks.exists():
+            shutil.rmtree(benchmarks)
+        shutil.copytree(ROOT / "benchmarks/serving", benchmarks / "serving",
+                        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
 
 
 setup(cmdclass={"build_py": BuildPublished})

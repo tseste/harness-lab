@@ -1,0 +1,40 @@
+{
+  "repository": "https://github.com/oracle-samples/mlops-bench",
+  "revision": "8f48b685df0491af048bde4b56c7917d0e42d336",
+  "upstream_path": "dataset/mlops-bench/25_GREAT_EXPECTATIONS__GREAT_EXPECTATIONS/04_model_serving/MLO-25_GREAT_EXPECTATIONS__GREAT_EXPECTATIONS-04_MODEL_SERVING",
+  "license": "Apache-2.0",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "path": "oracle/mlops_bench_contracts/__init__.py",
+      "sha256": "beb038b337d0cda2bcebe952aa12e98ac4fd1c80503cf217660a87a21a883bb1"
+    },
+    {
+      "path": "oracle/mlops_bench_contracts/serving_gate.py",
+      "sha256": "8e78d35c761402988a2a421c5766bd166f749cd1be50633a3b095d49e81f4946"
+    },
+    {
+      "path": "problem.json",
+      "sha256": "cbe4290a9abddf6eeb9c953071015b2c5ca912be2c7ff0dfef62f7ccbd0d7e51"
+    },
+    {
+      "path": "repo/mlops_bench_contracts/__init__.py",
+      "sha256": "beb038b337d0cda2bcebe952aa12e98ac4fd1c80503cf217660a87a21a883bb1"
+    },
+    {
+      "path": "repo/mlops_bench_contracts/serving_gate.py",
+      "sha256": "4050cd3231db60bca226dd40f040365cfaa1056311bf22cec90f88819fdd094a"
+    },
+    {
+      "path": "tests/test_f2p.py",
+      "sha256": "8e812cf13d00103e37b641cf9e51d8cdad246d0642e759714b1b8b2f2cb0a953"
+    },
+    {
+      "path": "tests/test_p2p.py",
+      "sha256": "5de75e00c614d11fa1dd34acefb9daf6cbd039d86e1928a2be71fd9a5955cbb5"
+    }
+  ]
+}

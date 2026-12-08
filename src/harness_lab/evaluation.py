@@ -1,0 +1,416 @@
+"""Measured comparisons of the published setup and one declared candidate skill."""
+from __future__ import annotations
+
+import argparse
+import ast
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+from statistics import median
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from urllib.parse import urlsplit
+
+SCHEMA = 1
+GROUPS = ("f2p", "p2p")
+IDENTITY_KEYS = ("harness", "model", "reasoning_effort", "backend", "timeout_seconds", "agent_version",
+                 "agent_binary_sha256", "inference_identity", "grader_identity", "execution_sha256")
+SOURCE_DATA = Path(__file__).resolve().parents[2] / "benchmarks"
+DATA = SOURCE_DATA if SOURCE_DATA.is_dir() else Path(__file__).parent / "data" / "benchmarks"
+IGNORED = {"__pycache__", ".pytest_cache", ".git"}
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path: Path, value):
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def inventory(directory: Path):
+    """Reject links before copying: declared inputs must not escape their tree."""
+    files = []
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(directory)
+        if any(part in IGNORED for part in relative.parts):
+            continue
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError(f"Input contains a link or special file: {path}")
+        if path.is_file():
+            files.append({"path": relative.as_posix(),
+                          "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                          "mode": path.stat().st_mode & 0o777})
+    return files
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def copy_input(source: Path, destination: Path):
+    expected = inventory(source)
+    shutil.copytree(source, destination, ignore=shutil.ignore_patterns(*IGNORED))
+    if inventory(destination) != expected:
+        raise ValueError(f"Input changed while copying: {source}")
+    return expected
+
+
+def task_source(value: str):
+    source = DATA / value if value == "serving" else Path(value).expanduser().resolve()
+    if not source.is_dir():
+        raise ValueError(f"Unknown task or missing task directory: {value}")
+    # Built-in Oracle inputs retain their original upstream layout and bytes.
+    builtin = (source / "problem.json").is_file() and (source / "repo").is_dir()
+    workspace = source / ("repo" if builtin else "workspace")
+    verifier = source / ("tests" if builtin else "verifier")
+    if not workspace.is_dir() or not all((verifier / f"test_{g}.py").is_file() for g in GROUPS):
+        raise ValueError("A task needs workspace/ and verifier/test_f2p.py + test_p2p.py")
+    if builtin:
+        prompt = "Implement this specification in the current repository.\n\n```json\n" + json.dumps(
+            read_json(source / "problem.json")["problem"], indent=2) + "\n```\n"
+    else:
+        prompt = (source / "prompt.md").read_text(encoding="utf-8")
+    inputs = {"prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+              "workspace": inventory(workspace), "verifier": inventory(verifier)}
+    provenance = read_json(source / "provenance.json") if (source / "provenance.json").is_file() else None
+    if builtin and provenance:
+        for entry in provenance["files"]:
+            if hashlib.sha256((source / entry["path"]).read_bytes()).hexdigest() != entry["sha256"]:
+                raise ValueError(f"Pinned benchmark file changed: {entry['path']}")
+    return {"name": value if value == "serving" else source.name, "source": source,
+            "workspace": workspace, "verifier": verifier, "prompt": prompt,
+            "inputs": inputs, "provenance": provenance}
+
+
+def materialize_trial(trial: Path, task, harness: str, skill: Path | None,
+                      inherited_setup: Path | None = None, published_setup=None):
+    """The setup call is shared with `harness-lab setup`, including release pins."""
+    from .setup import apply_setup
+    trial.mkdir(parents=True)
+    workspace, profile = trial / "workspace", trial / "profile"
+    copy_input(task["workspace"], workspace)
+    profile.mkdir()
+    if inherited_setup:
+        # A saved measured setup can include previously accepted candidate skills.
+        # Restore its frozen bytes instead of applying today's published release.
+        for entry in inventory(inherited_setup):
+            target = workspace / entry["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(inherited_setup / entry["path"], target)
+        published = published_setup
+    else:
+        published = apply_setup(workspace, harness)
+    if skill:
+        target = workspace / published["skill_directory"] / skill.name
+        if target.exists():
+            raise ValueError(f"Candidate replaces a published skill: {skill.name}")
+        copy_input(skill, target)
+    declared = inventory(workspace)
+    write_json(trial / "inputs.json", {"published_setup": published, "workspace": declared,
+                                       "profile": inventory(profile)})
+    return workspace, profile, published
+
+
+def grader_runtime(python: Path):
+    result = subprocess.run([str(python), "-c", "import json,sys,sysconfig,pytest,importlib.metadata as m; print(json.dumps({"
+                             "'prefix':sys.prefix,'base_prefix':sys.base_prefix,'pytest':pytest.__version__,"
+                             "'base_executable':sys._base_executable,'purelib':sysconfig.get_path('purelib'),"
+                             "'python_version':sys.version,'packages':{n:m.version(n) for n in "
+                             "['pytest','iniconfig','packaging','pluggy','pygments']}}))"],
+                            capture_output=True, text=True, check=True)
+    runtime = json.loads(result.stdout)
+    if runtime["pytest"] != "9.1.0":
+        raise ValueError(f"Verifier requires pytest==9.1.0; found {runtime['pytest']}")
+    runtime["python_sha256"] = hashlib.sha256(Path(runtime["base_executable"]).resolve().read_bytes()).hexdigest()
+    return runtime
+
+
+def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime):
+    """Run the frozen verifier only after the agent has exited, without networking."""
+    from .execution import sandbox_command
+    output.mkdir()
+    profile = output / "profile"
+    profile.mkdir()
+    # Mount at fixed trusted paths, never beneath the writable agent workspace.
+    mounts = {"/tests": verifier, "/opt/harness-python": Path(runtime["base_prefix"]),
+              "/opt/harness-grader": Path(runtime["prefix"])}
+    executable = Path(runtime["base_executable"]).resolve().relative_to(Path(runtime["base_prefix"]).resolve())
+    purelib = Path(runtime["purelib"]).relative_to(Path(runtime["prefix"]))
+    prefix = sandbox_command(workspace=workspace, profile=profile,
+                             readonly_mounts=mounts, writable_mounts={"/logs": output})
+    scores = {}
+    for group in GROUPS:
+        report = output / f"{group}.xml"
+        command = [*prefix, "--setenv", "PYTHONHOME", "/opt/harness-python",
+                   "--setenv", "PYTHONPATH", f"/opt/harness-grader/{purelib.as_posix()}",
+                   str(Path("/opt/harness-python") / executable), "-c",
+                   "import os,sys; os.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'; "
+                   "os.environ['PYTHONDONTWRITEBYTECODE']='1'; sys.path.insert(0,'/workspace'); "
+                   "import pytest; raise SystemExit(pytest.main(sys.argv[1:]))",
+                   "-q", "-p", "no:cacheprovider", f"/tests/test_{group}.py", f"--junitxml=/logs/{group}.xml"]
+        with (output / f"{group}.log").open("w") as log:
+            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+        if result.returncode not in (0, 1) or not report.is_file():
+            raise ValueError(f"Verifier {group} failed (exit {result.returncode}); see {output / (group + '.log')}")
+        cases = ET.parse(report).getroot().findall(".//testcase")
+        # A collection failure or skipped test cannot manufacture a complete pass.
+        module = ast.parse((verifier / f"test_{group}.py").read_text())
+        expected = sum(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_")
+                       for n in module.body)
+        if not cases or len(cases) < expected:
+            raise ValueError(f"Verifier {group} did not collect every declared test")
+        passed = sum(not any(c.find(t) is not None for t in ("failure", "error", "skipped")) for c in cases)
+        scores[group] = {"passed": passed, "total": len(cases)}
+    return scores
+
+
+def execute_arm(arm: Path, task, settings, skill, python, runtime,
+                inherited_setup: Path | None = None, published_setup=None):
+    from .execution import execute_trial
+    arm.mkdir(parents=True)
+    rows = []
+    metadata = {"schema": SCHEMA, "settings": settings, "task": task["name"],
+                "task_inputs": task["inputs"], "benchmark": task["provenance"],
+                "candidate": {"name": skill.name, "files": inventory(skill)} if skill else None,
+                "created_at": datetime.now(timezone.utc).isoformat()}
+    write_json(arm / "run.json", metadata)
+    for repeat in range(settings["repeats"]):
+        trial = arm / f"trial-{repeat + 1:03d}"
+        workspace, profile, setup = materialize_trial(trial, task, settings["harness"], skill,
+                                                     inherited_setup, published_setup)
+        original = {entry["path"]: entry for entry in task["inputs"]["workspace"]}
+        overlay = [entry for entry in inventory(workspace) if original.get(entry["path"]) != entry]
+        if "setup" not in metadata:
+            frozen = arm / "setup"
+            frozen.mkdir()
+            for entry in overlay:
+                target = frozen / entry["path"]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(workspace / entry["path"], target)
+            metadata["setup"] = {"files": inventory(frozen), "sha256": fingerprint(overlay)}
+            metadata["declared_skills"] = [entry for entry in inventory(workspace)
+                                           if "/skills/" in entry["path"] and entry["path"].endswith("/SKILL.md")]
+        elif metadata["setup"]["files"] != overlay or metadata["published_setup"] != setup:
+            raise ValueError("Setup changed between trials; frozen measured arms must use identical inputs")
+        metadata["published_setup"] = setup
+        write_json(arm / "run.json", metadata)
+        started = time.monotonic()
+        print(f"{arm.name}: trial {repeat + 1}/{settings['repeats']}", flush=True)
+        try:
+            row = execute_trial(workspace=workspace, prompt=task["prompt"], profile=profile,
+                                output=trial / "agent", settings=settings)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            row = {"status": "error", "error": str(error)}
+        row.update({"task": task["name"], "trial": trial.name, "tests": None})
+        row["execution_status"] = row["status"]
+        if row["status"] in {"completed", "timeout"}:
+            try:
+                row["tests"] = grade(workspace, task["verifier"], trial / "verifier", python, runtime)
+                if row["execution_status"] == "completed":
+                    row["status"] = "passed" if all(s["passed"] == s["total"] for s in row["tests"].values()) else "failed"
+            except (OSError, ValueError, subprocess.SubprocessError, ET.ParseError) as error:
+                row.update(status="grader_error", error=str(error))
+        row["trial_seconds"] = time.monotonic() - started
+        # Missing usage stays null; absent provider pricing is never guessed.
+        for key in ("agent_seconds", "input_tokens", "cached_input_tokens", "output_tokens", "cost_usd"):
+            row.setdefault(key, None)
+        row["tokens"] = (row["input_tokens"] + row["output_tokens"]
+                         if row["input_tokens"] is not None and row["output_tokens"] is not None else None)
+        try:
+            row["artifacts"] = inventory(trial / "agent") if (trial / "agent").is_dir() else []
+            row["final_workspace"] = inventory(workspace)
+        except ValueError as error:
+            row.update(status="artifact_error", error=str(error))
+        write_json(trial / "result.json", row)
+        rows.append(row)
+        write_json(arm / "results.json", rows)
+    return metadata, rows
+
+
+def load_baseline(path: Path, task, settings):
+    # A comparison directory denotes its measured candidate; an arm denotes itself.
+    if (path / "candidate" / "run.json").is_file():
+        path = path / "candidate"
+    metadata, rows = read_json(path / "run.json"), read_json(path / "results.json")
+    if metadata.get("schema") != SCHEMA or metadata.get("task_inputs") != task["inputs"]:
+        raise ValueError("Saved baseline has different task/verifier inputs or report schema")
+    for key in IDENTITY_KEYS:
+        if key not in metadata["settings"] or key not in settings:
+            raise ValueError(f"Saved baseline setting missing: {key}")
+        if metadata["settings"].get(key) != settings.get(key):
+            raise ValueError(f"Saved baseline setting differs: {key}")
+    if (len(rows) != metadata["settings"]["repeats"] or not rows
+            or any(row["status"] not in {"passed", "failed", "timeout"} for row in rows)):
+        raise ValueError("Saved baseline must contain measured trials without infrastructure failures")
+    if not metadata.get("setup") or not (path / "setup").is_dir():
+        raise ValueError("Saved baseline has no frozen setup overlay; preserve this evidence and measure a fresh arm")
+    if (inventory(path / "setup") != metadata["setup"]["files"]
+            or fingerprint(metadata["setup"]["files"]) != metadata["setup"]["sha256"]):
+        raise ValueError("Saved baseline setup bytes do not match their recorded hashes")
+    return path, metadata, rows
+
+
+def summarize(rows):
+    scored = [r for r in rows if r["status"] in {"passed", "failed", "timeout"}]
+    result = {"completion": {"passed": sum(r["status"] == "passed" for r in scored), "total": len(scored)},
+              "infrastructure_failures": len(rows) - len(scored)}
+    for group in GROUPS:
+        result[group] = {"passed": sum(r["tests"][group]["passed"] for r in rows if r["tests"]),
+                         "total": sum(r["tests"][group]["total"] for r in rows if r["tests"])}
+    for key in ("agent_seconds", "trial_seconds", "tokens", "input_tokens", "cached_input_tokens", "output_tokens", "cost_usd"):
+        values = [r[key] for r in scored if r.get(key) is not None]
+        result[key] = {"median": median(values) if values else None, "n": len(values)}
+    return result
+
+
+def render_report(run: Path, baseline_path: Path, before_meta, before, after_meta, after):
+    a, b = summarize(before), summarize(after)
+    complete = not a["infrastructure_failures"] and not b["infrastructure_failures"]
+    matched = complete and len(before) == len(after)
+    def rate(value):
+        return value["passed"] / value["total"] if value["total"] else None
+    ar, br = rate(a["completion"]), rate(b["completion"])
+    ap, bp = rate(a["p2p"]), rate(b["p2p"])
+    if not complete or ar is None or br is None or ap is None or bp is None:
+        decision = "No decision: resolve execution or verifier failures and rerun."
+    elif br < ar or bp < ap:
+        decision = "Keep the baseline: the candidate regressed correctness."
+    elif br > ar:
+        decision = "Candidate improved this task in this pilot; confirm on more tasks before adoption."
+    elif ar == br == 1:
+        decision = "Both setups achieved full correctness; review the measured efficiency tradeoffs before adoption."
+    else:
+        decision = "Correctness tied below full completion; neither setup demonstrated a reliable solution on this task."
+    candidate_name = after_meta.get("candidate", {}).get("name", "candidate")
+    baseline_name = (before_meta.get("candidate") or {}).get("name", "published setup")
+    changes = {}
+    lines = ["# Harness Lab measured comparison", "", decision, "",
+             f"Task: `{after_meta['task']}`. Candidate: `{candidate_name}`. Model: `{after_meta['settings']['model']}`.", "",
+             f"Baseline: `{baseline_name}` at `{baseline_path}`. Coverage: {len(before)} baseline and {len(after)} candidate trials.", "",
+             "| Metric | Baseline | Candidate | Change |", "|---|---:|---:|---:|"]
+    for key, label in (("completion", "Task completion"), ("f2p", "New behavior (F2P)"), ("p2p", "Existing behavior (P2P)")):
+        def display(value):
+            return f"{value['passed']}/{value['total']} ({rate(value):.1%})" if value["total"] else "N/A"
+        delta = f"{100 * (rate(b[key]) - rate(a[key])):+.1f} pp" if matched and a[key]["total"] and b[key]["total"] else "N/A"
+        lines.append(f"| {label} | {display(a[key])} | {display(b[key])} | {delta} |")
+    for key, label in (("agent_seconds", "Agent time (s)"), ("trial_seconds", "End-to-end time (s)"),
+                       ("tokens", "Total tokens"), ("input_tokens", "Input tokens"),
+                       ("cached_input_tokens", "Cached input tokens"), ("output_tokens", "Output tokens"), ("cost_usd", "Cost (USD)")):
+        av, bv = a[key], b[key]
+        def display(value):
+            return f"{value['median']:.4g} (n={value['n']})" if value["median"] is not None else "N/A"
+        delta = (f"{bv['median'] / av['median'] - 1:+.1%}" if matched and av["n"] == len(before)
+                 and bv["n"] == len(after) and av["median"] else "N/A")
+        changes[key] = (bv["median"] / av["median"] - 1 if matched and av["n"] == len(before)
+                        and bv["n"] == len(after) and av["median"] else None)
+        lines.append(f"| Median {label.lower()} | {display(av)} | {display(bv)} | {delta} |")
+    lines += [f"| Infrastructure failures | {a['infrastructure_failures']} | {b['infrastructure_failures']} | — |", "",
+              "Timeouts count as incomplete; infrastructure failures are shown separately. Deltas require matching trial coverage. "
+              "Usage and cost are reported only when supplied by the backend; N/A is not zero.", "",
+              "This is a task-level pilot, not evidence of general capability or statistical significance. "
+              "Inspect each trial's trace and verifier logs before adoption.", "",
+              "## Provenance", "", f"- Harness: `{after_meta['settings']['harness']}`; backend: `{after_meta['settings']['backend']}`.",
+              f"- Requested model: `{after_meta['settings']['model'] or 'backend default (see trial provenance)'}`.",
+              f"- Task input fingerprint: `{fingerprint(after_meta['task_inputs'])}`.",
+              f"- Published setup: `{after_meta.get('published_setup', {}).get('release', 'see run.json')}`.",
+              f"- Baseline arm manifest: `{baseline_path / 'run.json'}`; candidate arm manifest: `{run / 'candidate/run.json'}`.",
+              "- Frozen task, candidate, setup hashes, execution provenance and raw measurements are saved beside this report.", ""]
+    for label, metadata in (("Baseline", before_meta), ("Candidate", after_meta)):
+        skills = [entry["path"] for entry in metadata.get("declared_skills", metadata.get("setup", {}).get("files", []))
+                  if "/skills/" in entry["path"] and entry["path"].endswith("/SKILL.md")]
+        lines += [f"{label} declared skill files: " + (", ".join(f"`{p}`" for p in skills) or "none") + ".", ""]
+    lines += ["Declared skill files show what was materialized, not proof that the agent read or invoked a skill. "
+              "Consult the native event traces for that evidence. Relative changes are retained without display rounding in `report.json`.", ""]
+    (run / "report.md").write_text("\n".join(lines), encoding="utf-8")
+    write_json(run / "report.json", {"schema": SCHEMA, "decision": decision, "baseline": str(baseline_path),
+                                     "before": a, "after": b, "matched_coverage": matched,
+                                     "relative_changes": changes})
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="harness-lab eval", description=__doc__)
+    parser.add_argument("--harness", choices=("codex",), required=True,
+                        help="Measured isolated execution currently supports Codex")
+    parser.add_argument("--task", default="serving", help="Pinned serving task or a task directory")
+    parser.add_argument("--skill", type=Path, required=True, help="One directory containing SKILL.md")
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--baseline", type=Path, help="Saved measured arm or comparison (uses its candidate)")
+    parser.add_argument("--model", required=True, help="Exact provider model ID (recorded in every trial)")
+    parser.add_argument("--model-fingerprint", help="Trusted model artifact hash or immutable provider revision")
+    parser.add_argument("--agent-version", help="Require this exact installed Codex version")
+    parser.add_argument("--reasoning-effort", choices=("minimal", "low", "medium", "high", "xhigh"), default="high")
+    parser.add_argument("--timeout-seconds", type=int, default=600)
+    parser.add_argument("--work", type=Path, default=Path(".evals"))
+    parser.add_argument("--grader-python", type=Path, default=Path(sys.executable))
+    args = parser.parse_args(argv)
+    try:
+        if args.repeats < 1 or args.timeout_seconds < 1:
+            raise ValueError("--repeats and --timeout-seconds must be positive")
+        skill = args.skill.expanduser().resolve()
+        if not (skill / "SKILL.md").is_file() or skill.is_symlink():
+            raise ValueError("--skill must be a directory containing SKILL.md")
+        inventory(skill)
+        task = task_source(args.task)
+        python = args.grader_python.expanduser().absolute()
+        runtime = grader_runtime(python)
+        binary = shutil.which("codex")
+        if not binary:
+            raise ValueError("Codex CLI is required")
+        version = subprocess.check_output([binary, "--version"], text=True).strip().removeprefix("codex-cli ")
+        if args.agent_version and args.agent_version != version:
+            raise ValueError(f"Installed Codex {version} differs from --agent-version {args.agent_version}")
+        endpoint = os.environ.get("HARNESS_LAB_INFERENCE_URL")
+        if not endpoint:
+            raise ValueError("Set HARNESS_LAB_INFERENCE_URL to the authorized Responses endpoint")
+        parsed = urlsplit(endpoint)
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username
+                or parsed.password or parsed.query or parsed.fragment):
+            raise ValueError("Inference endpoint must be an HTTP(S) base URL without credentials or query")
+        settings = {"harness": args.harness, "backend": "isolated-codex", "model": args.model,
+                    "reasoning_effort": args.reasoning_effort, "repeats": args.repeats,
+                    "timeout_seconds": args.timeout_seconds, "agent_version": version,
+                    "agent_binary_sha256": hashlib.sha256(Path(binary).resolve().read_bytes()).hexdigest(),
+                    "inference_identity": {"endpoint": endpoint,
+                                           "model_artifact": args.model_fingerprint or os.environ.get("HARNESS_LAB_MODEL_ARTIFACT")},
+                    "grader_identity": {**{key: runtime[key] for key in ("python_sha256", "python_version", "packages")},
+                                        "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()},
+                    "execution_sha256": hashlib.sha256((Path(__file__).parent / "execution.py").read_bytes()).hexdigest()}
+        saved = load_baseline(args.baseline.resolve(), task, settings) if args.baseline else None
+        runs = args.work.expanduser().resolve() / "runs"
+        runs.mkdir(parents=True, exist_ok=True)
+        run = Path(tempfile.mkdtemp(prefix="eval-", dir=runs))
+        print(f"Run directory: {run}", flush=True)
+        # All solving inputs are frozen before either arm executes.
+        frozen_skill = run / "inputs" / "skill" / skill.name
+        copy_input(skill, frozen_skill)
+        frozen_task = run / "inputs" / "task"
+        copy_input(task["source"], frozen_task)
+        task_name = task["name"]
+        task = task_source(str(frozen_task))
+        task["name"] = task_name
+        if saved:
+            base, before_meta, before = saved
+        else:
+            base = run / "baseline"
+            before_meta, before = execute_arm(base, task, settings, None, python, runtime)
+        after_meta, after = execute_arm(run / "candidate", task, settings, frozen_skill, python, runtime,
+                                       inherited_setup=base / "setup", published_setup=before_meta["published_setup"])
+        render_report(run, base, before_meta, before, after_meta, after)
+        print(f"Report: {run / 'report.md'}", flush=True)
+        print(read_json(run / "report.json")["decision"], flush=True)
+        if any(r["status"] not in {"passed", "failed", "timeout"} for r in before + after):
+            return 2
+        return 0
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(2, f"harness-lab eval: {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
