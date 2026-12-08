@@ -1,0 +1,31 @@
+{
+  "origin": "assistant-authored ad hoc verification fixture",
+  "created_utc": "2026-12-08",
+  "purpose": "Measure evidence reconciliation rather than implementation complexity; not an upstream benchmark or broad skill-quality estimate.",
+  "files": [
+    {
+      "path": "prompt.md",
+      "sha256": "1d8ca77a3fdc90bb3489111f8bcae7f426a9e98374b50d33a294545e0a18cfde"
+    },
+    {
+      "path": "verifier/test_f2p.py",
+      "sha256": "bd01f1367e6739426d8346c9be0ed35b4891d8acc2c5c02c0eff29b21b374fe5"
+    },
+    {
+      "path": "verifier/test_p2p.py",
+      "sha256": "342468111426095845015ffc80f7256b68355b56560fbae170ed28bb044f4de1"
+    },
+    {
+      "path": "workspace/actual.csv",
+      "sha256": "4bf918fa136f865c13a811e151ce553aee1476644fd9289cdda1a36bd999f035"
+    },
+    {
+      "path": "workspace/expected.json",
+      "sha256": "627dcede3b6d2776355e2101185d5fcf5c02df940e9f698e5b0fd5a79b75cffd"
+    },
+    {
+      "path": "workspace/summary.json",
+      "sha256": "162723361c0c5b3f31e358cd7ec1bdc329ef52b47afe6d1bda738055d30ba70e"
+    }
+  ]
+}

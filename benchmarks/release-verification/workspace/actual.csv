@@ -1,0 +1,3 @@
+artifact_id,model_version,feature_schema
+risk-model,v12,s2
+shadow-model,v4,s2

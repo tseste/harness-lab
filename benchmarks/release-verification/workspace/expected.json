@@ -1,0 +1,7 @@
+{
+  "release_id": "credit-r12",
+  "artifacts": {
+    "risk-model": {"model_version": "v12", "feature_schema": "s3"},
+    "shadow-model": {"model_version": "v4", "feature_schema": "s2"}
+  }
+}
