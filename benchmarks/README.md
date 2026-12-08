@@ -1,23 +1,37 @@
 # Benchmarks
 
-Use a benchmark to decide whether a candidate skill belongs in your default agent setup. Run the same task on the same harness and model with the pinned setup, then add one skill and repeat. Check correctness first, then compare time and token use across comparable attempts. Keep the report and your adoption decision together. [Example decision](../research/2026-12-08-verification-methodology/README.md)
+Use a benchmark to decide whether a candidate skill belongs in your default agent setup. Run the same task on the same harness and model with your current setup and with one skill added. Check correctness first, then compare time and token use across comparable attempts. [Example decision](../research/2026-12-08-verification-methodology/README.md)
 
 ## Supported tasks
 
 | Task | Use it to test whether the agent can | `--task` value |
 | --- | --- | --- |
 | [Oracle serving gate](serving/) | Implement an ML serving gate that writes the required report and catches missing fields, duplicates, and stale records | `serving` |
-| [ML release verification](release-verification/) | Reconcile model release evidence, identify the mismatched artifact, and write a verdict while preserving the original files | `./benchmarks/release-verification` |
+| [ML release verification](release-verification/) | Reconcile model release evidence, identify the mismatched artifact, and write a verdict while preserving the original files | `release-verification` |
 
-`serving` ships with the installed CLI. For `release-verification`, use the task directory from a checkout. The subscription walkthrough uses that smaller task. [Subscription walkthrough](subscriptions.md)
+Both tasks ship with the CLI. You can also pass a task directory such as `./benchmarks/release-verification` from a checkout. [Manual subscription walkthrough](subscriptions.md)
 
 ## Run a comparison
 
-For native sign-in, follow the manual walkthrough with Codex, Claude Code, OpenCode, or Hermes. Prepare fresh workspaces and profiles for each repeat and use the same model, prompt, and settings in both arms. [Run with a subscription](subscriptions.md)
+### Native Codex
 
-### Automated Codex runner
+Sign in with `codex login` and run the comparison from the project you want to measure.
 
-The current automated backend uses the Codex CLI on Linux, bubblewrap, and a Responses-compatible endpoint. The endpoint is a requirement of this backend. From a checkout, prefix CLI commands with `uv run --extra eval`.
+```sh
+harness-lab eval --harness codex --task release-verification \
+  --skill ./verification-methodology --repeats 3 \
+  --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
+```
+
+The runner starts fresh Codex sessions in temporary task directories under your project. Codex loads your usual profile, project instructions, and permissions. The runner adds the skill only in candidate directories and alternates the order of baseline and candidate attempts. Use `--agent-version` to require an exact CLI version.
+
+The Markdown report goes in the current directory or at the file passed to `--output`. It includes per-attempt results, usage, and the startup context that the installed Codex CLI exposes. Codex versions vary in the diagnostics they provide. Data-only grading uses the trusted task verifier. Tasks that execute submitted code require Linux and bubblewrap.
+
+For Claude Code, OpenCode, and Hermes, use the [manual subscription walkthrough](subscriptions.md).
+
+### Isolated Codex endpoint runner
+
+Set `HARNESS_LAB_INFERENCE_URL` to select this backend. It uses the Codex CLI on Linux, bubblewrap, and a Responses-compatible endpoint.
 
 From a checkout, prefix CLI commands with `uv run --extra eval`.
 

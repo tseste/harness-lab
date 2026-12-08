@@ -28,6 +28,7 @@ include = [
   "/README.md",
   "/src/harness_lab",
   "/setups",
+  "/benchmarks/release-verification",
   "/benchmarks/serving",
   "/scripts/validate.py",
   "/tests",
@@ -49,6 +50,7 @@ only-include = [
   "setups/claude-code",
   "setups/opencode",
   "setups/hermes",
+  "benchmarks/release-verification",
   "benchmarks/serving",
 ]
 

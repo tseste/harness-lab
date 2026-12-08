@@ -2,13 +2,13 @@
 
 As agent rules and skills accumulate, it gets harder to tell which additions earn their place. A skill can help on the task you added it for and break behavior your project already relies on.
 
-Harness Lab installs versioned project setups for Codex, Claude Code, OpenCode, and Hermes. Compare one candidate skill against a pinned setup before you adopt it.
+Harness Lab installs versioned project setups for Codex, Claude Code, OpenCode, and Hermes. Compare your current Codex setup with the same setup plus a candidate skill before you adopt it.
 
 ## Features
 
-- **Keep shared guidance consistent.** `harness-lab setup` preserves existing project instructions and records the setup release and file hashes in `.harness-lab/setup.json`. The default evaluation baseline uses the same installation code.
-- **Check for regressions.** Grade what the candidate is supposed to improve and what it needs to preserve. Automated Codex trials use fresh workspaces and profiles so unrelated user skills stay out of the comparison.
-- **Build on a measured setup.** Review correctness, wall time, and reported token use before adopting a change. Use `--baseline` to carry a compatible saved setup into your next comparison. Maintainers decide which changes go into the published setup.
+- **Keep shared guidance consistent.** `harness-lab setup` preserves existing project instructions and records the setup release and file hashes in `.harness-lab/setup.json`.
+- **Check for regressions.** Grade what the candidate is supposed to improve and what it needs to preserve. Native Codex trials report the observed user and project context. The isolated endpoint runner uses fresh profiles.
+- **Build on a measured setup.** Review correctness, wall time, and reported token use before adopting a change. The isolated endpoint runner can also compare against a compatible saved run.
 
 ## Example report
 
@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/tseste/harness-lab/main/install.sh 
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/tseste/harness-lab/main/install.ps1))) -Revision vX.Y.Z
 ```
 
-Installation and project setup run natively on Windows. Automated evaluation currently requires Linux and bubblewrap.
+Installation, project setup, and the Codex release-verification comparison run natively on Windows. The isolated endpoint runner and executable-code grader use Linux and bubblewrap.
 
 ## Usage
 
@@ -77,7 +77,17 @@ The setup includes four advisory reviewers you can call when you need a focused 
 
 ### Evaluate a candidate skill
 
-Run a manual comparison with the harness you already use. Apply the same setup to two fresh copies of the benchmark workspace, then add the candidate skill to one copy. Sign in through the harness and start a fresh session from each workspace.
+Run `codex login` once and choose **Sign in with ChatGPT**. From the project whose setup you want to measure, run the comparison with a model your Codex account supports.
+
+```sh
+harness-lab eval --harness codex --task release-verification \
+  --skill ./verification-methodology --repeats 3 \
+  --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
+```
+
+Each attempt starts with fresh task files and your normal Codex profile and project context. The candidate attempts also load the specified skill. The Markdown report lists observed configuration, correctness, preservation, wall time, and available token counts. It goes in the current directory. Use `--output FILE` to choose a destination. [Benchmark guide](benchmarks/README.md) · [Report template](src/harness_lab/report-template.md)
+
+For the other harnesses, sign in and run the [manual comparison](benchmarks/subscriptions.md).
 
 | Harness | Sign in with a subscription | Start a session |
 | --- | --- | --- |
@@ -97,7 +107,7 @@ Submit the same prompt with the same model and settings in both sessions. Use th
 | OpenCode | `opencode` | — |
 | Hermes | `hermes` | — |
 
-The automated Codex backend uses bubblewrap on Linux and accepts hosted or local models through a Responses-compatible endpoint. Run a separate comparison for each model you want to test. [Supported tasks and extension guide](benchmarks/README.md)
+Codex supports native sign-in and an isolated Responses-compatible endpoint backend. Run a separate comparison for each model you want to test. [Supported tasks and extension guide](benchmarks/README.md)
 
 ## Repository layout
 

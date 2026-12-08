@@ -1,4 +1,4 @@
-"""Measured comparisons of the published setup and one declared candidate skill."""
+"""Measure the effect of adding a skill to a Codex setup."""
 from __future__ import annotations
 
 import argparse
@@ -63,7 +63,8 @@ def copy_input(source: Path, destination: Path):
 
 
 def task_source(value: str):
-    source = DATA / value if value == "serving" else Path(value).expanduser().resolve()
+    named_task = value in {"serving", "release-verification"}
+    source = DATA / value if named_task else Path(value).expanduser().resolve()
     if not source.is_dir():
         raise ValueError(f"Unknown task or missing task directory: {value}")
     # Built-in Oracle inputs retain their original upstream layout and bytes.
@@ -87,7 +88,7 @@ def task_source(value: str):
         for entry in provenance["files"]:
             if hashlib.sha256((source / entry["path"]).read_bytes()).hexdigest() != entry["sha256"]:
                 raise ValueError(f"Pinned benchmark file changed: {entry['path']}")
-    return {"name": value if value == "serving" else source.name, "source": source,
+    return {"name": value if named_task else source.name, "source": source,
             "workspace": workspace, "verifier": verifier, "prompt": prompt,
             "inputs": inputs, "provenance": provenance, "grading": grading}
 
@@ -135,6 +136,20 @@ def grader_runtime(python: Path):
     return runtime
 
 
+def verifier_score(group, verifier, report, returncode, log):
+    if returncode not in (0, 1) or not report.is_file():
+        raise ValueError(f"Verifier {group} failed (exit {returncode}); see {log}")
+    cases = ET.parse(report).getroot().findall(".//testcase")
+    # A collection failure or skipped test cannot manufacture a complete pass.
+    module = ast.parse((verifier / f"test_{group}.py").read_text(encoding="utf-8"))
+    expected = sum(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_")
+                   for n in module.body)
+    if not cases or len(cases) < expected:
+        raise ValueError(f"Verifier {group} did not collect every declared test")
+    passed = sum(not any(c.find(t) is not None for t in ("failure", "error", "skipped")) for c in cases)
+    return {"passed": passed, "total": len(cases)}
+
+
 def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, *, mode="pytest"):
     """Run the frozen verifier only after the agent has exited, without networking."""
     from .execution import sandbox_command
@@ -166,22 +181,32 @@ def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, 
                    "/driver/grading.py", "verify", mode, f"/opt/harness-grader/{purelib.as_posix()}",
                    "-q", "-p", "no:cacheprovider", "--confcutdir=/tests", "-c", "/dev/null",
                    f"/tests/test_{group}.py", f"--junitxml=/logs/{group}.xml"]
-        with (output / f"{group}.log").open("w") as log:
+        log_path = output / f"{group}.log"
+        with log_path.open("w") as log:
             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
                                     timeout=GROUP_TIMEOUT_SECONDS + (TRUSTED_OVERHEAD_SECONDS
                                                                   if mode == "serving-rpc-v1" else 0))
-        if result.returncode not in (0, 1) or not report.is_file():
-            raise ValueError(f"Verifier {group} failed (exit {result.returncode}); see {output / (group + '.log')}")
-        cases = ET.parse(report).getroot().findall(".//testcase")
-        # A collection failure or skipped test cannot manufacture a complete pass.
-        module = ast.parse((verifier / f"test_{group}.py").read_text())
-        expected = sum(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_")
-                       for n in module.body)
-        if not cases or len(cases) < expected:
-            raise ValueError(f"Verifier {group} did not collect every declared test")
-        passed = sum(not any(c.find(t) is not None for t in ("failure", "error", "skipped")) for c in cases)
-        scores[group] = {"passed": passed, "total": len(cases)}
+        scores[group] = verifier_score(group, verifier, report, result.returncode, log_path)
     return scores
+
+
+def score_trial(row, task, trial, started, workspace, output, python, runtime, grader):
+    row.update(task=task["name"], trial=trial, tests=None, execution_status=row["status"])
+    if row["status"] in {"completed", "timeout"}:
+        try:
+            row["tests"] = grader(workspace, task["verifier"], output, python, runtime,
+                                  mode=task["grading"]["mode"])
+            if row["execution_status"] == "completed":
+                row["status"] = "passed" if all(s["passed"] == s["total"] for s in row["tests"].values()) else "failed"
+        except (OSError, ValueError, subprocess.SubprocessError, ET.ParseError) as error:
+            row.update(status="grader_error", error=str(error))
+    row["trial_seconds"] = time.monotonic() - started
+    # Missing usage stays null; absent provider pricing is never guessed.
+    for key in ("agent_seconds", "input_tokens", "cached_input_tokens", "output_tokens", "cost_usd"):
+        row.setdefault(key, None)
+    row["tokens"] = (row["input_tokens"] + row["output_tokens"]
+                     if row["input_tokens"] is not None and row["output_tokens"] is not None else None)
+    return row
 
 
 def execute_arm(arm: Path, task, settings, skill, python, runtime,
@@ -221,22 +246,7 @@ def execute_arm(arm: Path, task, settings, skill, python, runtime,
                                 output=trial / "agent", settings=settings)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             row = {"status": "error", "error": str(error)}
-        row.update({"task": task["name"], "trial": trial.name, "tests": None})
-        row["execution_status"] = row["status"]
-        if row["status"] in {"completed", "timeout"}:
-            try:
-                row["tests"] = grade(workspace, task["verifier"], trial / "verifier", python, runtime,
-                                     mode=task["grading"]["mode"])
-                if row["execution_status"] == "completed":
-                    row["status"] = "passed" if all(s["passed"] == s["total"] for s in row["tests"].values()) else "failed"
-            except (OSError, ValueError, subprocess.SubprocessError, ET.ParseError) as error:
-                row.update(status="grader_error", error=str(error))
-        row["trial_seconds"] = time.monotonic() - started
-        # Missing usage stays null; absent provider pricing is never guessed.
-        for key in ("agent_seconds", "input_tokens", "cached_input_tokens", "output_tokens", "cost_usd"):
-            row.setdefault(key, None)
-        row["tokens"] = (row["input_tokens"] + row["output_tokens"]
-                         if row["input_tokens"] is not None and row["output_tokens"] is not None else None)
+        score_trial(row, task, trial.name, started, workspace, trial / "verifier", python, runtime, grade)
         try:
             row["artifacts"] = inventory(trial / "agent") if (trial / "agent").is_dir() else []
             row["final_workspace"] = inventory(workspace)
@@ -284,12 +294,14 @@ def summarize(rows):
     return result
 
 
-def render_report(run: Path, baseline_path: Path, before_meta, before, after_meta, after):
+def rate(value):
+    return value["passed"] / value["total"] if value["total"] else None
+
+
+def compare_results(before, after):
     a, b = summarize(before), summarize(after)
     complete = not a["infrastructure_failures"] and not b["infrastructure_failures"]
     matched = complete and len(before) == len(after)
-    def rate(value):
-        return value["passed"] / value["total"] if value["total"] else None
     ar, br = rate(a["completion"]), rate(b["completion"])
     correctness = (("completion", "task completion"), ("f2p", "new behavior (F2P)"),
                    ("p2p", "existing behavior (P2P)"))
@@ -317,13 +329,12 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
         decision = "Both setups achieved full correctness; review the measured efficiency tradeoffs before adoption."
     else:
         decision = "Correctness tied below full completion; neither setup demonstrated a reliable solution on this task."
-    candidate_name = after_meta.get("candidate", {}).get("name", "candidate")
-    baseline_name = (before_meta.get("candidate") or {}).get("name", "published setup")
+    return a, b, matched, decision
+
+
+def comparison_table(a, b, matched):
     changes = {}
-    lines = ["# Harness Lab measured comparison", "", decision, "",
-             f"Task: `{after_meta['task']}`. Candidate: `{candidate_name}`. Model: `{after_meta['settings']['model']}`.", "",
-             f"Baseline: `{baseline_name}` at `{baseline_path}`. Coverage: {len(before)} baseline and {len(after)} candidate trials.", "",
-             "| Metric | Baseline | Candidate | Change |", "|---|---:|---:|---:|"]
+    lines = ["| Metric | Baseline | Candidate | Change |", "|---|---:|---:|---:|"]
     for key, label in (("completion", "Task completion"), ("f2p", "New behavior (F2P)"), ("p2p", "Existing behavior (P2P)")):
         def display(value):
             return f"{value['passed']}/{value['total']} ({rate(value):.1%})" if value["total"] else "N/A"
@@ -335,12 +346,23 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
         av, bv = a[key], b[key]
         def display(value):
             return f"{value['median']:.4g} (n={value['n']})" if value["median"] is not None else "N/A"
-        delta = (f"{bv['median'] / av['median'] - 1:+.1%}" if matched and av["n"] == len(before)
-                 and bv["n"] == len(after) and av["median"] else "N/A")
-        changes[key] = (bv["median"] / av["median"] - 1 if matched and av["n"] == len(before)
-                        and bv["n"] == len(after) and av["median"] else None)
+        measured = matched and av["n"] == a["completion"]["total"] and bv["n"] == b["completion"]["total"]
+        changes[key] = bv["median"] / av["median"] - 1 if measured and av["median"] else None
+        delta = f"{changes[key]:+.1%}" if changes[key] is not None else "N/A"
         lines.append(f"| Median {label.lower()} | {display(av)} | {display(bv)} | {delta} |")
-    lines += [f"| Infrastructure failures | {a['infrastructure_failures']} | {b['infrastructure_failures']} | — |", "",
+    lines.append(f"| Infrastructure failures | {a['infrastructure_failures']} | {b['infrastructure_failures']} | — |")
+    return lines, changes
+
+
+def render_report(run: Path, baseline_path: Path, before_meta, before, after_meta, after):
+    a, b, matched, decision = compare_results(before, after)
+    metrics, changes = comparison_table(a, b, matched)
+    candidate_name = after_meta.get("candidate", {}).get("name", "candidate")
+    baseline_name = (before_meta.get("candidate") or {}).get("name", "published setup")
+    lines = ["# Harness Lab measured comparison", "", decision, "",
+             f"Task: `{after_meta['task']}`. Candidate: `{candidate_name}`. Model: `{after_meta['settings']['model']}`.", "",
+             f"Baseline: `{baseline_name}` at `{baseline_path}`. Coverage: {len(before)} baseline and {len(after)} candidate trials.", "",
+             *metrics, "",
               "Timeouts count as incomplete; infrastructure failures are shown separately. Deltas require matching trial coverage. "
               "Usage and cost are reported only when supplied by the backend; N/A is not zero.", "",
               "This is a task-level pilot, not evidence of general capability or statistical significance. "
@@ -366,8 +388,8 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="harness-lab eval", description=__doc__)
     parser.add_argument("--harness", choices=("codex",), required=True,
-                        help="Measured isolated execution currently supports Codex")
-    parser.add_argument("--task", default="serving", help="Pinned serving task or a task directory")
+                        help="Harness to run")
+    parser.add_argument("--task", help="Benchmark name or task directory")
     parser.add_argument("--skill", type=Path, required=True, help="One directory containing SKILL.md")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--baseline", type=Path, help="Saved measured arm or comparison (uses its candidate)")
@@ -376,7 +398,8 @@ def main(argv=None):
     parser.add_argument("--agent-version", help="Require this exact installed Codex version")
     parser.add_argument("--reasoning-effort", choices=("minimal", "low", "medium", "high", "xhigh"), default="high")
     parser.add_argument("--timeout-seconds", type=int, default=600)
-    parser.add_argument("--work", type=Path, default=Path(".evals"))
+    parser.add_argument("--output", type=Path, help="Markdown report file (defaults to the current directory)")
+    parser.add_argument("--work", type=Path, default=Path(".evals"), help="Artifact directory for the isolated runner")
     parser.add_argument("--grader-python", type=Path, default=Path(sys.executable))
     args = parser.parse_args(argv)
     try:
@@ -386,7 +409,8 @@ def main(argv=None):
         if not (skill / "SKILL.md").is_file() or skill.is_symlink():
             raise ValueError("--skill must be a directory containing SKILL.md")
         inventory(skill)
-        task = task_source(args.task)
+        endpoint = os.environ.get("HARNESS_LAB_INFERENCE_URL")
+        task = task_source(args.task or ("serving" if endpoint else "release-verification"))
         python = args.grader_python.expanduser().absolute()
         runtime = grader_runtime(python)
         binary = shutil.which("codex")
@@ -395,23 +419,31 @@ def main(argv=None):
         version = subprocess.check_output([binary, "--version"], text=True).strip().removeprefix("codex-cli ")
         if args.agent_version and args.agent_version != version:
             raise ValueError(f"Installed Codex {version} differs from --agent-version {args.agent_version}")
-        endpoint = os.environ.get("HARNESS_LAB_INFERENCE_URL")
+        settings = {"harness": args.harness, "model": args.model, "reasoning_effort": args.reasoning_effort,
+                    "repeats": args.repeats, "timeout_seconds": args.timeout_seconds, "agent_version": version}
+        output = args.output.expanduser().resolve() if args.output else None
+        if output and output.is_dir():
+            raise ValueError("--output expects a report file path")
         if not endpoint:
-            raise ValueError("Set HARNESS_LAB_INFERENCE_URL to the authorized Responses endpoint")
+            from .native import run
+            if args.baseline:
+                raise ValueError("--baseline is available with the isolated endpoint runner")
+            if output is None:
+                timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+                output = Path.cwd() / f"harness-lab-report-{timestamp}.md"
+            return run(task, settings, skill, binary, python, runtime, output)
         parsed = urlsplit(endpoint)
         if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username
                 or parsed.password or parsed.query or parsed.fragment):
             raise ValueError("Inference endpoint must be an HTTP(S) base URL without credentials or query")
-        settings = {"harness": args.harness, "backend": "isolated-codex", "model": args.model,
-                    "reasoning_effort": args.reasoning_effort, "repeats": args.repeats,
-                    "timeout_seconds": args.timeout_seconds, "agent_version": version,
+        settings.update({"backend": "isolated-codex",
                     "agent_binary_sha256": hashlib.sha256(Path(binary).resolve().read_bytes()).hexdigest(),
                     "inference_identity": {"endpoint": endpoint,
                                            "model_artifact": args.model_fingerprint or os.environ.get("HARNESS_LAB_MODEL_ARTIFACT")},
                     "grader_identity": {**{key: runtime[key] for key in ("python_sha256", "python_version", "packages")},
                                         "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                                         "grading_sha256": hashlib.sha256(Path(__file__).with_name("grading.py").read_bytes()).hexdigest()},
-                    "execution_sha256": hashlib.sha256((Path(__file__).parent / "execution.py").read_bytes()).hexdigest()}
+                    "execution_sha256": hashlib.sha256((Path(__file__).parent / "execution.py").read_bytes()).hexdigest()})
         saved = load_baseline(args.baseline.resolve(), task, settings) if args.baseline else None
         runs = args.work.expanduser().resolve() / "runs"
         runs.mkdir(parents=True, exist_ok=True)
@@ -433,7 +465,10 @@ def main(argv=None):
         after_meta, after = execute_arm(run / "candidate", task, settings, frozen_skill, python, runtime,
                                        inherited_setup=base / "setup", published_setup=before_meta["published_setup"])
         render_report(run, base, before_meta, before, after_meta, after)
-        print(f"Report: {run / 'report.md'}", flush=True)
+        if output:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(run / "report.md", output)
+        print(f"Report: {output or run / 'report.md'}", flush=True)
         print(read_json(run / "report.json")["decision"], flush=True)
         if any(r["status"] not in {"passed", "failed", "timeout"} for r in before + after):
             return 2

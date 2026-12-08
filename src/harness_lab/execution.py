@@ -349,7 +349,7 @@ def read_usage(events: Path) -> dict:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if event.get('type') == 'turn.completed':
+        if isinstance(event, dict) and event.get('type') == 'turn.completed':
             usage = event.get('usage') or {}
             for key in result:
                 if isinstance(usage.get(key), int):
