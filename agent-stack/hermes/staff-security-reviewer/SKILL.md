@@ -1,19 +1,6 @@
 ---
+name: staff-security-reviewer
 description: Review changes to authorization, tenant isolation, secrets, artifact loading, external inputs, dependencies, or sensitive-data handling. Trace plausible attack paths and return evidenced security findings before integration.
-mode: subagent
-permission:
-  '*': deny
-  read:
-    '*': allow
-    '*.env': deny
-    '*.env.*': deny
-    '*.env.example': allow
-  glob: allow
-  grep: allow
-  skill:
-    '*': deny
-    secure-software-engineering: allow
-    privacy-engineering: allow
 ---
 
 # How to exercise engineering judgment

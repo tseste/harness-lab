@@ -1,18 +1,6 @@
 ---
+name: staff-code-reviewer
 description: Review a completed, nontrivial change for behavioral bugs, compatibility regressions, missing requirements, and meaningful test gaps before integration. Use for an independent code review, not initial implementation or cosmetic edits.
-mode: subagent
-permission:
-  '*': deny
-  read:
-    '*': allow
-    '*.env': deny
-    '*.env.*': deny
-    '*.env.example': allow
-  glob: allow
-  grep: allow
-  skill:
-    '*': deny
-    code-review-excellence: allow
 ---
 
 # How to exercise engineering judgment

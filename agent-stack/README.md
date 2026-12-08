@@ -38,10 +38,12 @@ The generator currently produces **advisory** agents. Their assignments cover in
 |---|---|---|
 | Codex, `codex/` | `.codex/agents/` | The portable TOML names the role's assigned skills in its instructions. Codex inherits the parent's available skills. For native per-skill disables, export against the installed catalog as shown below. [Codex subagents](https://developers.openai.com/codex/subagents/) |
 | Claude Code, `claude/` | `.claude/agents/` | The `skills` frontmatter preloads the assigned installed IDs. The reviewer tool list allows Read, Glob and Grep. Missing or disabled skills can be skipped, so verify the actual preload. [Claude Code subagents](https://code.claude.com/docs/en/sub-agents) |
-| OpenCode V1, `opencode/` | `.opencode/agents/` | The legacy `permission.skill` map denies skill calls by default and allows the assigned IDs. Use the format matching your installed version. |
 | OpenCode V2, `opencode-v2/` | `.opencode/agents/` | Ordered `permissions` rules allow the `skill` action for the assigned IDs. Confirm IDs from the host's catalog. [OpenCode agents](https://opencode.ai/docs/agents/) · [Skill permissions](https://opencode.ai/docs/skills/) |
+| Hermes Agent, `hermes/` | `.hermes/skills/` | Load a reviewer by its skill name in a trusted Git checkout. Its instructions identify any additional skills to use when available. [Hermes skills](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills) |
 
-Choose one OpenCode format per installation. For any host, register the supporting skills and use their effective IDs. A role manifest does not install third-party code. Restricting skill invocation is separate from restricting access to files, shell tools or services. For example, a reviewer with a file reader can still inspect files within its permitted workspace.
+Register the supporting skills in your host and use their effective IDs. A role manifest does not install third-party code. Restricting skill invocation is separate from restricting access to files, shell tools or services. For example, a reviewer with a file reader can still inspect files within its permitted workspace.
+
+The Hermes reviewers are advisory skills. If a Hermes session delegates a review, its subagent inherits the parent’s enabled toolsets. [Hermes delegation and tool access](https://hermes-agent.nousresearch.com/docs/user-guide/features/delegation#inherited-tool-access)
 
 ### Scope a Codex export to local skills
 
