@@ -77,8 +77,11 @@ def task_source(value: str):
             read_json(source / "problem.json")["problem"], indent=2) + "\n```\n"
     else:
         prompt = (source / "prompt.md").read_text(encoding="utf-8")
+    grading = read_json(source / "grading.json") if (source / "grading.json").is_file() else {"mode": "pytest"}
+    if grading not in ({"mode": "pytest"}, {"mode": "data-only"}, {"mode": "serving-rpc-v1"}):
+        raise ValueError("grading.json must select pytest, data-only, or serving-rpc-v1 mode")
     inputs = {"prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
-              "workspace": inventory(workspace), "verifier": inventory(verifier)}
+              "workspace": inventory(workspace), "verifier": inventory(verifier), "grading": grading}
     provenance = read_json(source / "provenance.json") if (source / "provenance.json").is_file() else None
     if builtin and provenance:
         for entry in provenance["files"]:
@@ -86,7 +89,7 @@ def task_source(value: str):
                 raise ValueError(f"Pinned benchmark file changed: {entry['path']}")
     return {"name": value if value == "serving" else source.name, "source": source,
             "workspace": workspace, "verifier": verifier, "prompt": prompt,
-            "inputs": inputs, "provenance": provenance}
+            "inputs": inputs, "provenance": provenance, "grading": grading}
 
 
 def materialize_trial(trial: Path, task, harness: str, skill: Path | None,
@@ -119,7 +122,7 @@ def materialize_trial(trial: Path, task, harness: str, skill: Path | None,
 
 
 def grader_runtime(python: Path):
-    result = subprocess.run([str(python), "-c", "import json,sys,sysconfig,pytest,importlib.metadata as m; print(json.dumps({"
+    result = subprocess.run([str(python), "-I", "-c", "import json,sys,sysconfig,pytest,importlib.metadata as m; print(json.dumps({"
                              "'prefix':sys.prefix,'base_prefix':sys.base_prefix,'pytest':pytest.__version__,"
                              "'base_executable':sys._base_executable,'purelib':sysconfig.get_path('purelib'),"
                              "'python_version':sys.version,'packages':{n:m.version(n) for n in "
@@ -132,31 +135,41 @@ def grader_runtime(python: Path):
     return runtime
 
 
-def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime):
+def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, *, mode="pytest"):
     """Run the frozen verifier only after the agent has exited, without networking."""
     from .execution import sandbox_command
+    from .grading import GROUP_TIMEOUT_SECONDS, TRUSTED_OVERHEAD_SECONDS
     output.mkdir()
     profile = output / "profile"
     profile.mkdir()
+    trusted_workspace = output / "trusted-workspace"
+    trusted_workspace.mkdir()
     # Mount at fixed trusted paths, never beneath the writable agent workspace.
     mounts = {"/tests": verifier, "/opt/harness-python": Path(runtime["base_prefix"]),
-              "/opt/harness-grader": Path(runtime["prefix"])}
+              "/opt/harness-grader": Path(runtime["prefix"]),
+              "/driver/grading.py": Path(__file__).with_name("grading.py")}
     executable = Path(runtime["base_executable"]).resolve().relative_to(Path(runtime["base_prefix"]).resolve())
     purelib = Path(runtime["purelib"]).relative_to(Path(runtime["prefix"]))
-    prefix = sandbox_command(workspace=workspace, profile=profile,
+    # Code tasks expose the submission only to the separate application jail.
+    # Other modes retain a read-only data workspace for normal Path-based checks.
+    if mode == "serving-rpc-v1":
+        mounts["/submission"] = workspace
+    elif mode == "data-only":
+        mounts["/workspace"] = workspace
+    prefix = sandbox_command(workspace=workspace if mode == "pytest" else trusted_workspace, profile=profile,
                              readonly_mounts=mounts, writable_mounts={"/logs": output})
+    prefix += ["--ro-bind", prefix[0], "/driver/bwrap"]
     scores = {}
     for group in GROUPS:
         report = output / f"{group}.xml"
-        command = [*prefix, "--setenv", "PYTHONHOME", "/opt/harness-python",
-                   "--setenv", "PYTHONPATH", f"/opt/harness-grader/{purelib.as_posix()}",
-                   str(Path("/opt/harness-python") / executable), "-c",
-                   "import os,sys; os.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'; "
-                   "os.environ['PYTHONDONTWRITEBYTECODE']='1'; sys.path.insert(0,'/workspace'); "
-                   "import pytest; raise SystemExit(pytest.main(sys.argv[1:]))",
-                   "-q", "-p", "no:cacheprovider", f"/tests/test_{group}.py", f"--junitxml=/logs/{group}.xml"]
+        command = [*prefix, str(Path("/opt/harness-python") / executable), "-I", "-S",
+                   "/driver/grading.py", "verify", mode, f"/opt/harness-grader/{purelib.as_posix()}",
+                   "-q", "-p", "no:cacheprovider", "--confcutdir=/tests", "-c", "/dev/null",
+                   f"/tests/test_{group}.py", f"--junitxml=/logs/{group}.xml"]
         with (output / f"{group}.log").open("w") as log:
-            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
+                                    timeout=GROUP_TIMEOUT_SECONDS + (TRUSTED_OVERHEAD_SECONDS
+                                                                  if mode == "serving-rpc-v1" else 0))
         if result.returncode not in (0, 1) or not report.is_file():
             raise ValueError(f"Verifier {group} failed (exit {result.returncode}); see {output / (group + '.log')}")
         cases = ET.parse(report).getroot().findall(".//testcase")
@@ -212,7 +225,8 @@ def execute_arm(arm: Path, task, settings, skill, python, runtime,
         row["execution_status"] = row["status"]
         if row["status"] in {"completed", "timeout"}:
             try:
-                row["tests"] = grade(workspace, task["verifier"], trial / "verifier", python, runtime)
+                row["tests"] = grade(workspace, task["verifier"], trial / "verifier", python, runtime,
+                                     mode=task["grading"]["mode"])
                 if row["execution_status"] == "completed":
                     row["status"] = "passed" if all(s["passed"] == s["total"] for s in row["tests"].values()) else "failed"
             except (OSError, ValueError, subprocess.SubprocessError, ET.ParseError) as error:
@@ -395,7 +409,8 @@ def main(argv=None):
                     "inference_identity": {"endpoint": endpoint,
                                            "model_artifact": args.model_fingerprint or os.environ.get("HARNESS_LAB_MODEL_ARTIFACT")},
                     "grader_identity": {**{key: runtime[key] for key in ("python_sha256", "python_version", "packages")},
-                                        "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()},
+                                        "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                                        "grading_sha256": hashlib.sha256(Path(__file__).with_name("grading.py").read_bytes()).hexdigest()},
                     "execution_sha256": hashlib.sha256((Path(__file__).parent / "execution.py").read_bytes()).hexdigest()}
         saved = load_baseline(args.baseline.resolve(), task, settings) if args.baseline else None
         runs = args.work.expanduser().resolve() / "runs"
