@@ -1,8 +1,23 @@
-# Benchmark a candidate skill
+# Benchmarks
 
-This guide covers automated `harness-lab eval` runs. For a comparison using your harness’s own sign-in, see the [subscription walkthrough](subscriptions.md).
+Use a benchmark to decide whether a candidate skill belongs in your default agent setup. Run the same task on the same harness and model with the pinned setup, then add one skill and repeat. Check correctness first, then compare time and token use across comparable attempts. Keep the report and your adoption decision together. [Example decision](../research/2026-12-08-verification-methodology/README.md)
 
-Install Harness Lab and the Codex CLI. Measured execution currently supports Codex on Linux, with bubblewrap user/PID/network namespaces and a Responses-compatible endpoint.
+## Supported tasks
+
+| Task | Use it to test whether the agent can | `--task` value |
+| --- | --- | --- |
+| [Oracle serving gate](serving/) | Implement an ML serving gate that writes the required report and catches missing fields, duplicates, and stale records | `serving` |
+| [ML release verification](release-verification/) | Reconcile model release evidence, identify the mismatched artifact, and write a verdict while preserving the original files | `./benchmarks/release-verification` |
+
+`serving` ships with the installed CLI. For `release-verification`, use the task directory from a checkout. The subscription walkthrough uses that smaller task. [Subscription walkthrough](subscriptions.md)
+
+## Run a comparison
+
+For native sign-in, follow the manual walkthrough with Codex, Claude Code, OpenCode, or Hermes. Prepare fresh workspaces and profiles for each repeat and use the same model, prompt, and settings in both arms. [Run with a subscription](subscriptions.md)
+
+### Automated Codex runner
+
+The current automated backend uses the Codex CLI on Linux, bubblewrap, and a Responses-compatible endpoint. The endpoint is a requirement of this backend. From a checkout, prefix CLI commands with `uv run --extra eval`.
 
 From a checkout, prefix CLI commands with `uv run --extra eval`.
 
@@ -13,11 +28,11 @@ harness-lab eval --harness codex --task serving --skill ./candidate \
   --repeats 3 --model YOUR_EXACT_MODEL_ID
 ```
 
-The candidate directory needs a `SKILL.md` with normal Codex skill metadata. A loopback HTTP endpoint also works for a local model. Use `--model-fingerprint sha256:...` to record a trusted model digest or immutable provider revision.
+The candidate directory needs a `SKILL.md` with normal Codex skill metadata. A loopback HTTP endpoint works for a local model. Use `--model-fingerprint` to record a `sha256:...` digest or immutable provider revision.
 
-The baseline uses the exact published setup, including its four reviewer definitions. The candidate arm adds the declared skill. Each trial starts from the same frozen task files with a fresh workspace and empty profile. Measurements use the primary Codex agent with delegation disabled. Unrelated home settings and skills are absent. The verifier and reference answer stay outside the solving sandbox. Provider credentials remain in the host inference relay.
+The default baseline uses the same pinned setup as `harness-lab setup codex`. The candidate adds the declared skill. Each trial starts with the same frozen task files and an empty profile. Trials run with the primary Codex agent and delegation disabled. The verifier and reference answer stay outside the solving sandbox, and credentials stay in the host inference relay.
 
-Open the printed `report.md` and `report.json`. They show task completion, new behavior (F2P), preserved behavior (P2P), median time, tokens, and cost when available. Timed-out workspaces are graded after execution stops and still count as incomplete. Infrastructure failures are explicit. Missing telemetry is `N/A`. Traces, frozen inputs, hashes, workspaces, and verifier logs remain in `.evals/runs/`. Inspect traces for evidence that the agent used the skill. Results apply to the recorded task, model, endpoint, and runtime.
+Open the printed `report.md` and `report.json` for task completion, new behavior (F2P), preserved behavior (P2P), median time, and reported usage. The runner grades timed-out workspaces after execution stops and counts them as incomplete. It records infrastructure failures separately and marks missing telemetry `N/A`. Inspect traces in `.evals/runs/` for evidence that the agent used the skill.
 
 ## Extend a measured setup
 
@@ -27,14 +42,11 @@ harness-lab eval --harness codex --task serving --skill ./next-candidate \
   --repeats 3 --model YOUR_EXACT_MODEL_ID
 ```
 
-An arm directory selects that measured setup. A comparison directory selects its candidate arm. The next candidate preserves the saved release and declared skills, then adds the new skill. Reuse verifies setup bytes, task/verifier inputs, Codex version, model/endpoint identity, execution driver, and grader configuration. It rejects missing or changed provenance and infrastructure-incomplete runs. `--agent-version` can require an installed Codex release. `--grader-python` selects an interpreter with `pytest==9.1.0`.
+An arm directory selects that measured setup. A comparison directory selects its candidate arm. The next candidate preserves the saved release and skills, then adds the new skill. Reuse requires matching task inputs, harness version, model and backend identity, execution driver, and grader. `--agent-version` pins the expected Codex version. `--grader-python` selects an interpreter with `pytest==9.1.0`.
 
-## Tasks
+## Add your own task
 
-- [`serving`](serving/) contains the pinned Oracle MLOps-Bench problem, starting workspace, tests, reference, license, and upstream hashes. Its verifier scores F2P and P2P separately.
-- [`release-verification`](release-verification/) is the small, assistant-authored evidence-reconciliation task used in the [first measured pilot](../research/2026-12-08-verification-methodology/README.md).
-
-To use another task, pass its directory to `--task`:
+Pick a real workflow you want the agent to handle better. Use the smallest fixture that represents the behavior you care about. For example, give the agent two versions of an ML release manifest, ask it to flag the changed schema, and grade the verdict against a known answer.
 
 ```text
 my-task/
@@ -45,4 +57,22 @@ my-task/
     test_p2p.py
 ```
 
-Only `workspace/` enters the solving sandbox. Each verifier must collect at least one test. Verification runs without network access after solving stops.
+1. Write the task and expected output in `prompt.md`. Put the starting files the agent needs in `workspace/`.
+2. Add at least one Pytest check in each verifier. F2P checks the behavior or artifact the agent must produce. P2P checks behavior or input data the agent must preserve. Keep test cases and reference answers outside `workspace/`.
+3. Check both groups against the starter and a known-good result. The starter should fail F2P and pass P2P. The reference should pass both.
+4. Pass `--task ./my-task` to the [automated command above](#automated-codex-runner), or use the same prompt and starter files in the subscription walkthrough. A folder path works without registering the task in Harness Lab.
+
+The automated runner passes `prompt.md` to the harness and exposes `workspace/` to the agent. The verifier runs after the trial in a separate sandbox without network access. [Example task layout](release-verification/)
+
+## Extend to another harness
+
+The intended design is one shared runner with a native adapter per harness. The harness owns sign-in, model selection, and inference. Harness Lab owns trial preparation, isolation, grading, and reporting. The target CLI keeps the same arguments across harnesses. For example, `harness-lab eval --harness claude-code --task serving --skill ./candidate --repeats 3` describes the intended workflow once that adapter exists.
+
+Today the parser and preflight in [`evaluation.py`](../src/harness_lab/evaluation.py) select the Codex backend directly. The trial call in [`execution.py`](../src/harness_lab/execution.py) is the starting point for extracting an adapter boundary. Keep task loading and grading shared when adding a backend.
+
+1. Use the harness's supported CLI and native sign-in. Resolve and record its version and model before the run. Keep provider-specific configuration in the adapter.
+2. Accept a prepared workspace, prompt, fresh profile, output directory, and timeout. Keep login credentials separate from the agent's tool-visible files. Load only the declared trial configuration and keep verifiers outside the solving environment.
+3. Return completion, timeout, or execution failure, along with wall time and usage when exposed. Save the native trace and keep unavailable metrics empty. Let the shared grader decide correctness from the workspace.
+4. Verify that both arms differ only by the candidate, that personal skills and configuration stay out, and that failures and timeouts are reported. Start with a controlled test, then run a native sign-in trial to verify that the adapter works end to end. [Tests](../tests/)
+
+Setup definitions already exist for Codex, Claude Code, OpenCode, and Hermes. To change the files `harness-lab setup` installs, edit the relevant manifest and regenerate the pins. [Setup guide](../setups/README.md)

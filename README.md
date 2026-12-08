@@ -58,12 +58,12 @@ Submit the same prompt with the same model and settings in both sessions. Use th
 | OpenCode | `opencode` | — |
 | Hermes | `hermes` | — |
 
-The automated runner uses a Responses-compatible endpoint. [Configure an automated benchmark](benchmarks/README.md)
+The current automated Codex backend uses a Responses-compatible endpoint. [Supported tasks and extension guide](benchmarks/README.md)
 
 ## Repository layout
 
 - [`setups/`](setups/) holds setup manifests, shared guidance, and harness definitions.
-- [`benchmarks/`](benchmarks/) holds task fixtures and verifiers, including the pinned Oracle serving task.
+- [`benchmarks/`](benchmarks/README.md) documents the tasks, how to add one, and how to extend the runner to another harness.
 - [`research/`](research/) holds measured reports and their recorded results.
 
 ## Research
