@@ -83,7 +83,8 @@ class SetupTests(unittest.TestCase):
                                 ("codex", ".harness-lab"), ("codex", "AGENTS.md"),
                                 ("hermes", ".hermes.md")):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
-                project = Path(temporary)
+                # apply_setup resolves the root, including Windows TEMP's 8.3 aliases.
+                project = Path(temporary).resolve()
                 (project / ".git").mkdir()
                 linked = project / target
                 if target == "AGENTS.md":
