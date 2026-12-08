@@ -1,0 +1,105 @@
+name: Windows install smoke
+
+on:
+  push:
+    branches: [main, work]
+    paths:
+      - install.ps1
+      - install.sh
+      - scripts/install.py
+      - setups/**
+      - src/harness_lab/**
+      - benchmarks/serving/**
+      - pyproject.toml
+      - uv.lock
+      - .gitattributes
+      - tests/test_setup.py
+      - .github/workflows/windows-install.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      UV_MANAGED_PYTHON: 'true'
+    steps:
+      - name: Prepare isolated install paths and CRLF checkout
+        run: |
+          $ErrorActionPreference = 'Stop'
+          "HARNESS_LAB_PREFIX=$(Join-Path $env:RUNNER_TEMP 'Harness Lab smoke')" >> $env:GITHUB_ENV
+          "UV_PYTHON_INSTALL_DIR=$(Join-Path $env:RUNNER_TEMP 'Harness Lab Python')" >> $env:GITHUB_ENV
+          git config --global core.autocrlf true
+          if ($LASTEXITCODE -ne 0) { throw 'git configuration failed' }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install twice and verify evaluation dependencies
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          foreach ($attempt in 1..2) {
+            & ./install.ps1 -Revision $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { throw "Install attempt $attempt failed" }
+          }
+          $launcher = Join-Path $env:HARNESS_LAB_PREFIX 'bin/harness-lab.exe'
+          if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Missing launcher' }
+          & $launcher --version
+          if ($LASTEXITCODE -ne 0) { throw 'Installed launcher failed' }
+          $python = Join-Path $env:HARNESS_LAB_PREFIX 'lib/harness-lab/tools/harness-lab/Scripts/python.exe'
+          & $python -I -c "import sys, pytest; assert sys.version_info >= (3, 11); assert pytest.__version__ == '9.1.0'; print(sys.version); print('pytest', pytest.__version__)"
+          if ($LASTEXITCODE -ne 0) { throw 'Evaluation dependencies failed' }
+
+      - name: Apply every setup and preserve existing CRLF guidance
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $launcher = Join-Path $env:HARNESS_LAB_PREFIX 'bin/harness-lab.exe'
+          $manifest = Get-Content -LiteralPath 'setups/manifest.json' -Raw | ConvertFrom-Json
+          $manifestHash = (Get-FileHash -LiteralPath 'setups/manifest.json' -Algorithm SHA256).Hash.ToLowerInvariant()
+          $original = [Text.Encoding]::UTF8.GetBytes("Existing project rules.`r`nSecond line.`r`n")
+          foreach ($harness in 'codex', 'claude-code', 'opencode', 'hermes') {
+            $project = Join-Path $env:RUNNER_TEMP "Harness Lab project $harness"
+            New-Item -ItemType Directory -Path $project | Out-Null
+            $entry = if ($harness -eq 'claude-code') { 'CLAUDE.md' } else { 'AGENTS.md' }
+            $guidance = Join-Path $project $entry
+            [IO.File]::WriteAllBytes($guidance, $original)
+            if ($harness -eq 'hermes') {
+              git -c init.templateDir= init --quiet $project
+              if ($LASTEXITCODE -ne 0) { throw 'Hermes Git initialization failed' }
+            }
+            & $launcher setup $harness --project $project
+            if ($LASTEXITCODE -ne 0) { throw "$harness setup failed" }
+            $statePath = Join-Path $project '.harness-lab/setup.json'
+            $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+            $record = $state.harnesses.$harness
+            if ($record.manifest_sha256 -cne $manifestHash -or $record.release -cne $manifest.release) {
+              throw "$harness setup recorded a different manifest"
+            }
+            foreach ($file in $record.files.PSObject.Properties) {
+              $installed = Join-Path $project $file.Name
+              $actualHash = (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actualHash -cne $file.Value) { throw "$harness asset hash mismatch: $($file.Name)" }
+            }
+            $actual = [IO.File]::ReadAllBytes($guidance)
+            if ($actual.Length -lt $original.Length) { throw "$harness truncated existing guidance" }
+            for ($i = 0; $i -lt $original.Length; $i++) {
+              if ($actual[$i] -ne $original[$i]) { throw "$harness changed existing CRLF bytes" }
+            }
+          }
+
+      - name: Test Windows setup path handling
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Join-Path $env:HARNESS_LAB_PREFIX 'lib/harness-lab/tools/harness-lab/Scripts/python.exe'
+          & $python -I -m unittest discover -s tests -p test_setup.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Windows setup tests failed' }
