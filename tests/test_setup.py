@@ -1,14 +1,31 @@
 import hashlib
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
+import stat
+import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from harness_lab.setup import HARNESSES, STATE, apply_setup, published_root
+from harness_lab.setup import HARNESSES, STATE, _relative, apply_setup, published_root
 
 
 class SetupTests(unittest.TestCase):
+    def test_windows_manifest_paths_cannot_anchor_alias_or_select_streams(self):
+        with patch("harness_lab.setup.Path", PureWindowsPath):
+            for value in ("C:/outside", "C:outside", "file:stream", "dir/file:stream",
+                          "CON", "dir/NUL.txt", "dir/COM1/file", "dir/name.", "dir/name ",
+                          'dir/bad"name', "dir/bad*name", "dir/bad\x01name"):
+                with self.subTest(path=value), self.assertRaisesRegex(ValueError, "safe relative"):
+                    _relative(value)
+            self.assertEqual(_relative(".codex/agents/reviewer.toml"),
+                             PureWindowsPath(".codex/agents/reviewer.toml"))
+        with patch("harness_lab.setup.Path", PurePosixPath):
+            self.assertEqual(_relative("module:variant"), PurePosixPath("module:variant"))
+
     def test_all_harnesses_preserve_instructions_and_repeat_exactly(self):
         for harness in HARNESSES:
             with self.subTest(harness=harness), tempfile.TemporaryDirectory() as temporary:
@@ -50,11 +67,131 @@ class SetupTests(unittest.TestCase):
     def test_linked_directory_is_rejected_before_writes(self):
         with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as other:
             project = Path(temporary)
-            (project / ".codex").symlink_to(other, target_is_directory=True)
+            try:
+                (project / ".codex").symlink_to(other, target_is_directory=True)
+            except OSError as error:
+                if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+                    self.skipTest("Creating Windows symlinks requires Developer Mode or privileges")
+                raise
             with self.assertRaisesRegex(ValueError, "linked setup path"):
                 apply_setup(project, "codex")
             self.assertEqual(list(Path(other).iterdir()), [])
             self.assertFalse((project / STATE).exists())
+
+    def test_windows_reparse_destinations_are_rejected_before_writes(self):
+        for harness, target in (("codex", ".codex"), ("codex", ".agent-setup"),
+                                ("codex", ".harness-lab"), ("codex", "AGENTS.md"),
+                                ("hermes", ".hermes.md")):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                project = Path(temporary)
+                (project / ".git").mkdir()
+                linked = project / target
+                if target == "AGENTS.md":
+                    linked.write_bytes(b"Existing guidance\r\n")
+                else:
+                    linked.mkdir()
+                original_lstat = Path.lstat
+
+                def reparse_lstat(path, *args, **kwargs):
+                    info = original_lstat(path, *args, **kwargs)
+                    if path == linked:
+                        return SimpleNamespace(st_mode=info.st_mode,
+                                               st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                    return info
+
+                with patch.object(Path, "lstat", reparse_lstat):
+                    with self.assertRaisesRegex(ValueError, "linked setup path"):
+                        apply_setup(project, harness)
+                self.assertFalse((project / STATE).exists())
+                self.assertFalse((project / ".agent-setup/JUDGMENT.md").exists())
+                if linked.is_file():
+                    self.assertEqual(linked.read_bytes(), b"Existing guidance\r\n")
+                else:
+                    self.assertEqual(list(linked.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows junctions require Windows")
+    def test_windows_junction_is_rejected_before_writes(self):
+        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as other:
+            project = Path(temporary)
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(project / ".codex"), other],
+                           check=True, capture_output=True)
+            with self.assertRaisesRegex(ValueError, "linked setup path"):
+                apply_setup(project, "codex")
+            self.assertEqual(list(Path(other).iterdir()), [])
+            self.assertFalse((project / STATE).exists())
+
+    @unittest.skipUnless(shutil.which("git"), "Git is required for checkout conversion")
+    def test_autocrlf_checkout_preserves_hashed_assets_and_project_guidance(self):
+        source = Path(__file__).resolve().parents[1]
+        if not (source / ".git").exists():
+            self.skipTest("Checkout conversion requires the source Git checkout")
+        indexed = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "setups", "README.md"], cwd=source,
+        ).decode().split("\0")[:-1]
+        with tempfile.TemporaryDirectory() as temporary:
+            checkout = Path(temporary) / "checkout"
+            checkout.mkdir()
+            subprocess.run(["git", "-c", "core.autocrlf=true", "checkout-index",
+                            f"--prefix={checkout.as_posix()}/", "--", *indexed], cwd=source, check=True)
+            self.assertIn(b"\r\n", (checkout / "README.md").read_bytes())
+            assets = [name for name in indexed if name.startswith("setups/")]
+            expected = subprocess.check_output(
+                ["git", "ls-files", "--stage", "--", *assets], cwd=source,
+            ).decode().splitlines()
+            expected_hashes = [line.split()[1] for line in expected]
+            actual_hashes = subprocess.check_output(
+                ["git", "hash-object", "--no-filters", "--", *(str(checkout / name) for name in assets)],
+                cwd=source,
+            ).decode().splitlines()
+            self.assertEqual(actual_hashes, expected_hashes)
+            for harness in HARNESSES:
+                project = Path(temporary) / harness
+                project.mkdir()
+                (project / ".git").mkdir()
+                instructions = project / ("CLAUDE.md" if harness == "claude-code" else "AGENTS.md")
+                original = b"Existing local guidance\r\nSecond line\r\n"
+                instructions.write_bytes(original)
+                manifest = checkout / "setups/manifest.json"
+                first = apply_setup(project, harness, manifest_path=manifest)
+                self.assertTrue(instructions.read_bytes().startswith(original))
+                before = instructions.read_bytes()
+                self.assertEqual(apply_setup(project, harness, manifest_path=manifest), first)
+                self.assertEqual(instructions.read_bytes(), before)
+                # Git's later autocrlf checkout also converts the managed block.
+                crlf_checkout = before.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+                instructions.write_bytes(crlf_checkout)
+                canonical = {relative: (project / relative).read_bytes() for relative in first["files"]}
+                for relative, content in canonical.items():
+                    (project / relative).write_bytes(content.replace(b"\n", b"\r\n"))
+                self.assertEqual(apply_setup(project, harness, manifest_path=manifest), first)
+                self.assertEqual(instructions.read_bytes(), crlf_checkout)
+                self.assertTrue(instructions.read_bytes().startswith(original))
+                for relative, content in canonical.items():
+                    self.assertEqual((project / relative).read_bytes(), content)
+                    self.assertEqual(hashlib.sha256(content).hexdigest(), first["files"][relative])
+
+    def test_checkout_equivalence_rejects_binary_changes_and_other_file_types(self):
+        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as bundle:
+            project, root = Path(temporary), Path(bundle)
+            shutil.copytree(published_root() / "setups", root / "setups")
+            manifest_path = root / "setups/manifest.json"
+            manifest = json.loads(manifest_path.read_bytes())
+            shared = manifest["shared_files"][0]
+            shared["target"] = ".agent-setup/JUDGMENT.bin"
+            manifest_path.write_text(json.dumps(manifest))
+            apply_setup(project, "codex", manifest_path=manifest_path)
+            binary = project / shared["target"]
+            original = binary.read_bytes()
+            binary.write_bytes(original.replace(b"\n", b"\r\n"))
+            with self.assertRaisesRegex(ValueError, "Existing files differ"):
+                apply_setup(project, "codex", manifest_path=manifest_path)
+            binary.write_bytes(original)
+            text = project / ".agent-setup/ROUTING.md"
+            changed = b"\0" + text.read_bytes().replace(b"\n", b"\r\n")
+            text.write_bytes(changed)
+            with self.assertRaisesRegex(ValueError, "Existing files differ"):
+                apply_setup(project, "codex", manifest_path=manifest_path)
+            self.assertEqual(text.read_bytes(), changed)
 
     def test_modified_managed_guidance_is_preserved(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -72,7 +209,10 @@ class SetupTests(unittest.TestCase):
             project, root = Path(temporary), Path(bundle)
             source = published_root()
             shutil.copytree(source / "setups", root / "setups")
-            apply_setup(project, "codex")
+            installed = apply_setup(project, "codex")
+            for relative in installed["files"]:
+                file = project / relative
+                file.write_bytes(file.read_bytes().replace(b"\n", b"\r\n"))
             manifest_path = root / "setups/manifest.json"
             manifest = json.loads(manifest_path.read_bytes())
             shared = manifest["shared_files"][0]

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ntpath
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import stat
 import tempfile
 
 from . import __version__
@@ -30,11 +32,26 @@ def published_root() -> Path:
     raise ValueError("Published setup assets are missing; reinstall harness-lab.")
 
 
+def _reserved_windows_name(value: str) -> bool:
+    # ntpath gained this in 3.13; pathlib removed its older method in 3.15.
+    checker = getattr(ntpath, "isreserved", None)
+    return checker(value) if checker else PureWindowsPath(value).is_reserved()
+
+
 def _relative(value: str) -> Path:
     path = PurePosixPath(value)
     if not value or path.is_absolute() or ".." in path.parts or "\\" in value:
         raise ValueError(f"Expected a safe relative manifest path: {value!r}")
-    return Path(*path.parts)
+    destination = Path(*path.parts)
+    if isinstance(destination, PureWindowsPath) and (
+        destination.anchor or any(
+            any(character in '<>:"|?*' or ord(character) < 32 for character in part)
+            or part.endswith((" ", ".")) or _reserved_windows_name(part)
+            for part in destination.parts
+        )
+    ):
+        raise ValueError(f"Expected a safe relative manifest path: {value!r}")
+    return destination
 
 
 def _read_json(path: Path) -> dict:
@@ -63,12 +80,36 @@ def _checked_content(root: Path, entry: dict, key: str = "source") -> bytes:
     return content
 
 
+def _linked_path(path: Path) -> bool:
+    # Path.is_junction() starts in Python 3.12. lstat exposes Windows reparse
+    # attributes in 3.11 too, including directory junctions and dangling links.
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return (stat.S_ISLNK(info.st_mode) or
+            bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
+
+
+def _checkout_text_variant(relative: str, current: bytes, desired: bytes, previous: set) -> bool:
+    # Git autocrlf can rewrite these published text assets after installation.
+    # Other file types and binary content still require an exact hash match.
+    if PurePosixPath(relative).suffix.lower() not in {".md", ".toml"} or b"\0" in current:
+        return False
+    try:
+        current.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    normalized = current.replace(b"\r\n", b"\n")
+    return normalized == desired or sha256(normalized) in previous
+
+
 def _safe_destination(project: Path, relative: str) -> Path:
     path = project / _relative(relative)
     for candidate in (path, *path.parents):
         if candidate == project:
             break
-        if candidate.is_symlink():
+        if _linked_path(candidate):
             raise ValueError(f"Refusing a linked setup path: {candidate}")
         if candidate.exists() and candidate != path and not candidate.is_dir():
             raise ValueError(f"Setup parent is not a directory: {candidate}")
@@ -81,7 +122,7 @@ def _hermes_context(project: Path, fallback: str) -> str:
     names = [".hermes.md", "HERMES.md", "AGENTS.override.md", "AGENTS.md", "agents.md", "CLAUDE.md", ".cursorrules"]
     for name in names:
         path = project / name
-        if path.is_symlink() or (path.is_file() and path.read_bytes().strip()):
+        if _linked_path(path) or (path.is_file() and path.read_bytes().strip()):
             return name
     if any((project / ".cursor/rules").glob("*.mdc")):
         return ".cursorrules"
@@ -149,7 +190,9 @@ def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = Non
         destination = project / target
         if destination.exists():
             current = destination.read_bytes()
-            if current != content and sha256(current) not in previous_files.get(target, set()):
+            previous = previous_files.get(target, set())
+            if (current != content and sha256(current) not in previous and
+                    not _checkout_text_variant(target, current, content, previous)):
                 conflicts.append(target)
 
     context = _hermes_context(project, host["instructions"]) if harness == "hermes" else host["instructions"]
@@ -157,7 +200,8 @@ def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = Non
     original = entry_path.read_bytes() if entry_path.exists() else b""
     block = _guidance(harness)
     if BEGIN in original or END in original:
-        if original.count(BEGIN) != 1 or original.count(END) != 1 or block not in original:
+        if (original.count(BEGIN) != 1 or original.count(END) != 1 or
+                block not in original.replace(b"\r\n", b"\n")):
             conflicts.append(context + " (managed guidance differs)")
         updated = original
     else:
