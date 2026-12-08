@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from difflib import unified_diff
 import hashlib
 import json
 import os
@@ -23,7 +24,7 @@ OBSERVATIONS = ("Project instructions", "Prompt skills", "Discovered skills", "H
 SKILL_LINE = re.compile(r"^- (.+?): .* \(file: .+\)$", re.MULTILINE)
 
 
-async def config_observations(binary, workspace, overrides):
+async def config_observations(codex, workspace, overrides):
     """Ask the installed Codex for its view of skills, hooks, and local plugins."""
     cwd = str(workspace)
     queries = {
@@ -42,7 +43,7 @@ async def config_observations(binary, workspace, overrides):
     seen = set()
     try:
         process = await asyncio.create_subprocess_exec(
-            binary, "app-server", *overrides, cwd=workspace, stdin=asyncio.subprocess.PIPE,
+            *codex, "app-server", *overrides, cwd=workspace, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=4 * 1024 * 1024,
         )
     except OSError:
@@ -88,18 +89,29 @@ def skill_description(skill, workspace):
     return identity
 
 
-def observe(binary, workspace, overrides):
+def observe(codex, workspace, overrides, selected_instructions=None):
     observed = dict.fromkeys(OBSERVATIONS)
+    if selected_instructions is not None:
+        observed["Selected AGENTS.md"] = None
     try:
-        result = subprocess.run([binary, "debug", "prompt-input", *overrides], cwd=workspace,
+        result = subprocess.run([*codex, "debug", "prompt-input", *overrides], cwd=workspace,
                                 capture_output=True, timeout=8, check=True)
         messages = json.loads(result.stdout)
         texts = [part["text"] for message in messages for part in message.get("content", [])
                  if part.get("type") == "input_text" and isinstance(part.get("text"), str)]
+        instructions = [text.partition("\n")[2] for text in texts if text.startswith("# AGENTS.md instructions")]
         observed["Project instructions"] = tuple(
-            "AGENTS.md context (SHA-256 " + hashlib.sha256(text.partition("\n")[2].encode()).hexdigest() + ")"
-            for text in texts if text.startswith("# AGENTS.md instructions for ")
-        )
+            "AGENTS.md context (SHA-256 " + hashlib.sha256(text.encode()).hexdigest() + ")" for text in instructions)
+        if selected_instructions is not None:
+            selected = selected_instructions.decode("utf-8", errors="replace").replace("\r\n", "\n").strip()
+            digest = hashlib.sha256(selected_instructions).hexdigest()
+            if selected:
+                marker = "\n" + selected + "\n"
+                matched = any(marker in "\n" + text.replace("\r\n", "\n") + "\n" for text in instructions)
+                state = "Full text observed" if matched else "Full text absent from rendered instructions"
+            else:
+                state = "Selected file contains no instruction text"
+            observed["Selected AGENTS.md"] = (f"{state} (SHA-256 {digest})",)
         observed["Prompt skills"] = tuple(sorted({
             name for text in texts if text.startswith("<skills_instructions>")
             for name in SKILL_LINE.findall(text)
@@ -107,7 +119,7 @@ def observe(binary, workspace, overrides):
     except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
         pass
 
-    discovered = asyncio.run(config_observations(binary, workspace, overrides))
+    discovered = asyncio.run(config_observations(codex, workspace, overrides))
     if "data" in discovered.get(1, {}):
         observed["Discovered skills"] = tuple(sorted({
             skill_description(skill, workspace)
@@ -128,8 +140,8 @@ def observe(binary, workspace, overrides):
     return observed
 
 
-def execute(binary, workspace, prompt, overrides, timeout, events):
-    command = [binary, "exec", "--ephemeral", "--json", "--color", "never", "--skip-git-repo-check",
+def execute(codex, workspace, prompt, overrides, timeout, events):
+    command = [*codex, "exec", "--ephemeral", "--json", "--color", "never", "--skip-git-repo-check",
                *overrides, "-"]
     started = time.monotonic()
     with events.open("wb") as stdout, events.with_suffix(".stderr").open("wb") as stderr:
@@ -189,9 +201,10 @@ def grade_native(workspace, verifier, output, python, runtime, *, mode):
 
 def observation_report(baseline, candidate):
     lines = []
+    categories = baseline[0]["observed"]
     for label, rows in (("Baseline", baseline), ("Candidate", candidate)):
         lines += [f"### {label}", ""]
-        for key in OBSERVATIONS:
+        for key in categories:
             by_value = {}
             for row in rows:
                 by_value.setdefault(row["observed"][key], []).append(row["trial"])
@@ -202,7 +215,7 @@ def observation_report(baseline, candidate):
     lines += ["### Differences by trial pair", ""]
     comparable = False
     for before, after in zip(baseline, candidate):
-        for key in OBSERVATIONS:
+        for key in categories:
             old, new = before["observed"][key], after["observed"][key]
             if old is not None and new is not None:
                 comparable = True
@@ -217,7 +230,7 @@ def observation_report(baseline, candidate):
     return "\n".join(lines)
 
 
-def write_report(destination, task, settings, skill, baseline, candidate):
+def write_report(destination, task, settings, change, baseline, candidate):
     before, after, matched, decision = compare_results(baseline, candidate)
     metrics, _ = comparison_table(before, after, matched)
     attempts = ["| Arm | Attempt | Result | New behavior | Preservation | Agent time | Tokens |",
@@ -235,16 +248,51 @@ def write_report(destination, task, settings, skill, baseline, candidate):
     model = settings["model"]
     context = [f"- Task `{task['name']}` (SHA-256 `{fingerprint(task['inputs'])}`)",
                f"- Codex `{settings['agent_version']}` with model `{model}`",
-               f"- Reasoning effort `{settings['reasoning_effort']}` and timeout `{settings['timeout_seconds']} s`",
-               f"- Candidate adds `{skill.name}` (SHA-256 `{fingerprint(inventory(skill))}`)"]
+               f"- Reasoning effort `{settings['reasoning_effort']}` and timeout `{settings['timeout_seconds']} s`"]
     template = Template(Path(__file__).with_name("report-template.md").read_text(encoding="utf-8"))
-    destination.write_text(template.substitute(context="\n".join(context), decision=decision, metrics="\n".join(metrics),
+    destination.write_text(template.substitute(context="\n".join(context), change=change, decision=decision,
+                                               metrics="\n".join(metrics),
                                                attempts="\n".join(attempts + (["", *errors] if errors else [])),
                                                observations=observation_report(baseline, candidate)), encoding="utf-8")
     return decision
 
 
-def run(task, settings, skill, binary, python, runtime, destination):
+def prepare_instructions(source, assets, binary, destination):
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise ValueError("Instruction replacement requires Linux bubblewrap for an attempt-local file mount")
+    cwd = Path.cwd()
+    project = next((path for path in (cwd, *cwd.parents) if (path / ".git").exists()), None)
+    if project is None:
+        raise ValueError("Run instruction replacement from the Git project whose AGENTS.md you want to test")
+    target = project / "AGENTS.md"
+    if target.is_symlink() or not target.is_file():
+        raise ValueError(f"Instruction replacement needs a regular project file at {target}")
+    if destination in (target, source):
+        raise ValueError("--output must use a separate path from the instruction files")
+    inputs = {"baseline": target.read_bytes(), "candidate": source.read_bytes()}
+    commands = {}
+    for arm, content in inputs.items():
+        snapshot = assets / f"{arm}-AGENTS.md"
+        snapshot.write_bytes(content)
+        commands[arm] = [bwrap, "--die-with-parent", "--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--ro-bind",
+                         str(snapshot), str(target), "--", binary]
+    # Check that the local file mounts work before starting any trials.
+    subprocess.run(commands["candidate"][:-1] + ["true"], cwd=cwd, check=True, timeout=10)
+    diff = unified_diff(inputs["baseline"].decode("utf-8", errors="replace").splitlines(keepends=True),
+                        inputs["candidate"].decode("utf-8", errors="replace").splitlines(keepends=True),
+                        fromfile="baseline/AGENTS.md", tofile="candidate/AGENTS.md")
+    lines = ["Candidate replaces the project’s `AGENTS.md`.", ""]
+    for line in diff:
+        lines.append("    " + line.removesuffix("\n"))
+        if not line.endswith("\n"):
+            lines.append("    \\ No newline at end of file")
+    if len(lines) == 2:
+        lines.append("The two files have identical contents.")
+    return commands, inputs, "\n".join(lines)
+
+
+def run(task, settings, source, binary, python, runtime, destination, *, change_type):
     if task["grading"]["mode"] != "data-only" and not shutil.which("bwrap"):
         raise ValueError("This task's code verifier requires Linux bubblewrap. Use release-verification for data-only grading.")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -254,8 +302,14 @@ def run(task, settings, skill, binary, python, runtime, destination):
     with tempfile.TemporaryDirectory(prefix="harness-lab-inputs-") as assets, \
             tempfile.TemporaryDirectory(prefix=".harness-lab-eval-", dir=Path.cwd()) as trials:
         assets, trials = Path(assets), Path(trials)
-        frozen_skill = assets / "skill" / skill.name
-        copy_input(skill, frozen_skill)
+        if change_type == "instructions":
+            commands, selected_instructions, change = prepare_instructions(source, assets, binary, destination)
+        else:
+            commands = {"baseline": [binary], "candidate": [binary]}
+            selected_instructions = {}
+            frozen_skill = assets / "skill" / source.name
+            copy_input(source, frozen_skill)
+            change = f"Candidate adds skill `{source.name}` (SHA-256 `{fingerprint(inventory(frozen_skill))}`)."
         frozen_task = {**task, "workspace": assets / "workspace", "verifier": assets / "verifier"}
         for key in ("workspace", "verifier"):
             if copy_input(task[key], frozen_task[key]) != task["inputs"][key]:
@@ -267,23 +321,23 @@ def run(task, settings, skill, binary, python, runtime, destination):
                 name = f"trial-{repeat:03d}"
                 workspace = trials / f"{arm}-{name}"
                 copy_input(task["workspace"], workspace)
-                if arm == "candidate":
-                    target = workspace / ".agents" / "skills" / skill.name
+                if arm == "candidate" and change_type == "skill":
+                    target = workspace / ".agents" / "skills" / source.name
                     if target.exists():
-                        raise ValueError(f"Candidate skill already exists in the task workspace: {skill.name}")
+                        raise ValueError(f"Candidate skill already exists in the task workspace: {source.name}")
                     copy_input(frozen_skill, target)
                 print(f"{arm}: trial {repeat}/{settings['repeats']}", flush=True)
-                observed = observe(binary, workspace, overrides)
+                observed = observe(commands[arm], workspace, overrides, selected_instructions.get(arm))
                 started = time.monotonic()
                 try:
-                    row = execute(binary, workspace, task["prompt"], overrides, settings["timeout_seconds"],
+                    row = execute(commands[arm], workspace, task["prompt"], overrides, settings["timeout_seconds"],
                                   assets / f"{arm}-{name}.jsonl")
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     row = {"status": "error", "error": str(error)}
                 row["observed"] = observed
                 rows[arm].append(score_trial(row, task, name, started, workspace, assets / f"{arm}-{name}",
                                              python, runtime, grade_native))
-        decision = write_report(destination, task, settings, frozen_skill, rows["baseline"], rows["candidate"])
+        decision = write_report(destination, task, settings, change, rows["baseline"], rows["candidate"])
     print(f"Report: {destination}", flush=True)
     print(decision, flush=True)
     return 2 if any(row["status"] not in {"passed", "failed", "timeout"}

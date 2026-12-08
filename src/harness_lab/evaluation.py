@@ -1,4 +1,4 @@
-"""Measure the effect of adding a skill to a Codex setup."""
+"""Measure the effect of a change to a Codex setup."""
 from __future__ import annotations
 
 import argparse
@@ -390,7 +390,10 @@ def main(argv=None):
     parser.add_argument("--harness", choices=("codex",), required=True,
                         help="Harness to run")
     parser.add_argument("--task", help="Benchmark name or task directory")
-    parser.add_argument("--skill", type=Path, required=True, help="One directory containing SKILL.md")
+    changes = parser.add_mutually_exclusive_group(required=True)
+    changes.add_argument("--change", nargs=2, metavar=("TYPE", "PATH"),
+                         help="Add a skill directory or replace the project instructions file")
+    changes.add_argument("--skill", type=Path, help="Shortcut for --change skill DIR")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--baseline", type=Path, help="Saved measured arm or comparison (uses its candidate)")
     parser.add_argument("--model", required=True, help="Exact provider model ID (recorded in every trial)")
@@ -405,11 +408,20 @@ def main(argv=None):
     try:
         if args.repeats < 1 or args.timeout_seconds < 1:
             raise ValueError("--repeats and --timeout-seconds must be positive")
-        skill = args.skill.expanduser().resolve()
-        if not (skill / "SKILL.md").is_file() or skill.is_symlink():
-            raise ValueError("--skill must be a directory containing SKILL.md")
-        inventory(skill)
+        change_type, source = args.change or ("skill", args.skill)
+        source = Path(source).expanduser().resolve()
+        if change_type == "skill":
+            if not (source / "SKILL.md").is_file():
+                raise ValueError("A skill change requires a directory containing SKILL.md")
+            inventory(source)
+        elif change_type == "instructions":
+            if not source.is_file():
+                raise ValueError("An instructions change requires a replacement Markdown file")
+        else:
+            raise ValueError(f"Unknown change type {change_type!r}. Choose skill or instructions.")
         endpoint = os.environ.get("HARNESS_LAB_INFERENCE_URL")
+        if endpoint and change_type == "instructions":
+            raise ValueError("Instruction replacement uses the native Codex runner. Unset HARNESS_LAB_INFERENCE_URL.")
         task = task_source(args.task or ("serving" if endpoint else "release-verification"))
         python = args.grader_python.expanduser().absolute()
         runtime = grader_runtime(python)
@@ -431,7 +443,7 @@ def main(argv=None):
             if output is None:
                 timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
                 output = Path.cwd() / f"harness-lab-report-{timestamp}.md"
-            return run(task, settings, skill, binary, python, runtime, output)
+            return run(task, settings, source, binary, python, runtime, output, change_type=change_type)
         parsed = urlsplit(endpoint)
         if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username
                 or parsed.password or parsed.query or parsed.fragment):
@@ -450,8 +462,8 @@ def main(argv=None):
         run = Path(tempfile.mkdtemp(prefix="eval-", dir=runs))
         print(f"Run directory: {run}", flush=True)
         # All solving inputs are frozen before either arm executes.
-        frozen_skill = run / "inputs" / "skill" / skill.name
-        copy_input(skill, frozen_skill)
+        frozen_skill = run / "inputs" / "skill" / source.name
+        copy_input(source, frozen_skill)
         frozen_task = run / "inputs" / "task"
         copy_input(task["source"], frozen_task)
         task_name = task["name"]

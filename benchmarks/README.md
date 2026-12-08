@@ -19,11 +19,13 @@ Sign in with `codex login` and run the comparison from the project you want to m
 
 ```sh
 harness-lab eval --harness codex --task release-verification \
-  --skill ./verification-methodology --repeats 3 \
+  --change skill ./verification-methodology --repeats 3 \
   --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
 ```
 
 The runner starts fresh Codex sessions in temporary task directories under your project. Codex loads your usual profile, project instructions, and permissions. The runner adds the skill only in candidate directories and alternates the order of baseline and candidate attempts. Use `--agent-version` to require an exact CLI version.
+
+Use `--change instructions ./candidate.md` to test a complete replacement for the Git project root’s `AGENTS.md`. On Linux, bubblewrap presents a snapshot of the original file to baseline sessions and the replacement file to candidate sessions at the same path. The report includes the unified diff and the observed instruction text match. `--skill DIR` remains a shortcut for `--change skill DIR`.
 
 The Markdown report goes in the current directory or at the file passed to `--output`. It includes per-attempt results, usage, and the startup context that the installed Codex CLI exposes. Codex versions vary in the diagnostics they provide. Data-only grading uses the trusted task verifier. Tasks that execute submitted code require Linux and bubblewrap.
 

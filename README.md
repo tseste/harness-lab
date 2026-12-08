@@ -75,17 +75,19 @@ The setup includes four advisory reviewers you can call when you need a focused 
 | `ml-release-reviewer` | Assess release evidence, compatibility, and rollback for an ML change |
 | `production-investigator` | Compare incident hypotheses and choose the next check |
 
-### Evaluate a candidate skill
+### Evaluate a setup change
 
 Run `codex login` once and choose **Sign in with ChatGPT**. From the project whose setup you want to measure, run the comparison with a model your Codex account supports.
 
 ```sh
 harness-lab eval --harness codex --task release-verification \
-  --skill ./verification-methodology --repeats 3 \
+  --change skill ./verification-methodology --repeats 3 \
   --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
 ```
 
 Each attempt starts with fresh task files and your normal Codex profile and project context. The candidate attempts also load the specified skill. The Markdown report lists observed configuration, correctness, preservation, wall time, and available token counts. It goes in the current directory. Use `--output FILE` to choose a destination. [Benchmark guide](benchmarks/README.md) · [Report template](src/harness_lab/report-template.md)
+
+To test a full replacement of the project’s `AGENTS.md`, use `--change instructions ./candidate.md`. This uses a temporary file mount on Linux with bubblewrap. The report shows the file diff and whether the rendered instructions contained the selected text.
 
 For the other harnesses, sign in and run the [manual comparison](benchmarks/subscriptions.md).
 

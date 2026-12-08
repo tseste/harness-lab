@@ -2,6 +2,10 @@
 
 $context
 
+## Declared change
+
+$change
+
 $decision
 
 ## Results
