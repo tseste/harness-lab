@@ -2,34 +2,78 @@
 
 Benchmark-driven agent setups across harnesses.
 
-```bash
+Harness Lab installs a versioned agent setup in your project and measures proposed additions so you can decide what belongs in your default setup.
+
+## Features
+
+- Install shared engineering guidance and four advisory reviewer roles while preserving existing project instructions.
+- Compare the pinned setup with the same setup plus one candidate skill. Fresh workspaces and profiles keep unrelated user skills out of each trial.
+- Review correctness, wall time, and reported token use. Use a saved measured setup as the baseline for your next comparison.
+
+## Installation
+
+```sh
 curl -fsSL https://raw.githubusercontent.com/tseste/harness-lab/main/install.sh | sh
-harness-lab setup codex
 ```
 
-Run setup inside your project. It also supports `claude-code`, `opencode`, and `hermes`. Install your harness separately. The installer uses `uv tool install` and obtains uv and Python when needed.
+The installer uses `uv tool install` and obtains uv and Python when needed. It resolves the latest stable GitHub release to an exact commit and uses `main` when there’s no release.
 
-The installer selects the latest stable GitHub release, or `main` when no release exists, then pins the installation to an exact commit. To select a version explicitly:
+To pin an installation, pass a tag in `vX.Y.Z` form or a full commit hash.
 
-```bash
+```sh
 curl -fsSL https://raw.githubusercontent.com/tseste/harness-lab/main/install.sh | sh -s -- vX.Y.Z
 ```
 
-A full 40-character commit hash is also accepted in place of the version.
+## Usage
 
-Setup installs shared engineering guidance and four advisory reviewer roles. It preserves existing project instructions and records installed file hashes. [Setup definitions and guidance](setups/)
+### Apply a setup
 
-## Measure an addition
+Install your harness separately, then run `setup` from the project you want to configure.
 
-The evaluator compares the published setup with that setup plus one candidate skill. Current measured execution supports Codex on Linux with bubblewrap and a Responses-compatible model endpoint.
+```sh
+harness-lab setup codex
+```
 
-```bash
+Use `--project PATH` to target another directory. Harness Lab records installed file hashes in `.harness-lab/setup.json`. [Setup definitions and harness instructions](setups/README.md)
+
+### Evaluate a candidate skill
+
+Codex evaluations require Linux, `bubblewrap`, and a Responses-compatible model endpoint. Put the candidate skill in a directory containing `SKILL.md`. This example uses the OpenAI API and assumes `OPENAI_API_KEY` is set.
+
+```sh
+export HARNESS_LAB_INFERENCE_URL=https://api.openai.com/v1
+export HARNESS_LAB_INFERENCE_API_KEY="$OPENAI_API_KEY"
 harness-lab eval --harness codex --task serving --skill ./candidate \
   --repeats 3 --model YOUR_EXACT_MODEL_ID
 ```
 
-Each trial uses a fresh workspace and profile. Reports compare correctness, time, tokens, and available cost data. Use a saved measured setup as the baseline for the next addition. [Benchmark instructions](benchmarks/README.md)
+The runner grades each workspace after the agent stops. It scores the requested behavior and checks that existing behavior is preserved. Open the printed `report.md` for the comparison and `report.json` for the measurements. [Benchmark tasks, saved baselines, and local models](benchmarks/README.md)
+
+## Supported harnesses
+
+| Harness | Setup argument | Evaluations |
+| --- | --- | --- |
+| Codex | `codex` | Supported |
+| Claude Code | `claude-code` | — |
+| OpenCode | `opencode` | — |
+| Hermes | `hermes` | — |
+
+## Repository layout
+
+- [`setups/`](setups/) holds setup manifests, shared guidance, and harness definitions.
+- [`benchmarks/`](benchmarks/) holds task fixtures and verifiers, including the pinned Oracle serving task.
+- [`research/`](research/) holds measured reports and their recorded results.
 
 ## Research
 
-The first pilot did not support adopting `verification-methodology`: neither arm completed the release-evidence task. The report records the local model, uneven coverage, and limits of the result. [Measured study](research/2026-12-08-verification-methodology/README.md) · [Research index](research/README.md)
+The first pilot compared the default Codex setup with and without `verification-methodology` on an ML release-evidence task. None of the six attempts completed the task, so the report recommends keeping the baseline. [Read the benchmark report](research/2026-12-08-verification-methodology/README.md)
+
+## Development
+
+Run the validator, tests, and package build with uv.
+
+```sh
+uv run --locked --extra eval python scripts/validate.py
+uv run --locked --extra eval python -m unittest discover -s tests
+uv build
+```
