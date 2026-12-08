@@ -101,5 +101,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $python = Join-Path $env:HARNESS_LAB_PREFIX 'lib/harness-lab/tools/harness-lab/Scripts/python.exe'
-          & $python -I -m unittest discover -s tests -p test_setup.py -v
-          if ($LASTEXITCODE -ne 0) { throw 'Windows setup tests failed' }
+          & $python -I -m unittest discover -s tests -p test_setup.py -v 2>&1 | Tee-Object -Variable testOutput
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            $message = ($testOutput | ForEach-Object { $_.ToString() }) -join "`n"
+            $traceback = [regex]::Match($message, '(?s)(?:ERROR:|FAIL:|Traceback \(most recent call last\):).*')
+            if ($traceback.Success) { $message = $traceback.Value }
+            $escaped = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Windows setup tests::$escaped"
+            throw "Windows setup tests failed (exit $testExit)"
+          }
