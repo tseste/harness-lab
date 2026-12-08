@@ -1,14 +1,28 @@
 # Harness Lab
 
-Benchmark-driven agent setups across harnesses.
+As agent rules and skills accumulate, it gets harder to tell which additions earn their place. A skill can help on the task you added it for and break behavior your project already relies on.
 
-Harness Lab installs a versioned agent setup in your project and measures proposed additions so you can decide what belongs in your default setup.
+Harness Lab installs versioned project setups for Codex, Claude Code, OpenCode, and Hermes. Compare one candidate skill against a pinned setup before you adopt it.
 
 ## Features
 
-- Install shared engineering guidance and four advisory reviewer roles while preserving existing project instructions.
-- Compare the pinned setup with the same setup plus one candidate skill. Fresh workspaces and profiles keep unrelated user skills out of each trial.
-- Review correctness, wall time, and reported token use. Use a saved measured setup as the baseline for your next comparison.
+- **Keep shared guidance consistent.** `harness-lab setup` preserves existing project instructions and records the setup release and file hashes in `.harness-lab/setup.json`. The default evaluation baseline uses the same installation code.
+- **Check for regressions.** Grade what the candidate is supposed to improve and what it needs to preserve. Automated Codex trials use fresh workspaces and profiles so unrelated user skills stay out of the comparison.
+- **Build on a measured setup.** Review correctness, wall time, and reported token use before adopting a change. Use `--baseline` to carry a compatible saved setup into your next comparison. Maintainers decide which changes go into the published setup.
+
+## Example report
+
+The first pilot tested `verification-methodology` on an ML release-evidence task with Codex and local Qwen3 0.6B. It ran three attempts per arm.
+
+| Metric | Baseline | With skill |
+| --- | ---: | ---: |
+| Task completions among scored trials | 0/2 | 0/3 |
+| New-behavior checks passed | 0/4 | 0/6 |
+| Preservation checks passed | 6/6 | 9/9 |
+| Median end-to-end time | 59.66 s (2 trials) | 62.59 s (3 trials) |
+| Median reported tokens | 10,419 (2 trials) | 16,270 (2 trials) |
+
+One baseline attempt failed at the backend and one candidate attempt timed out. The report omitted efficiency deltas because coverage differed. The review recommended keeping the baseline because the candidate showed no correctness gain and the traces left skill use unconfirmed. [Read the pilot report](research/2026-12-08-verification-methodology/README.md)
 
 ## Installation
 
@@ -34,7 +48,16 @@ Install your harness separately, then run `setup` from the project you want to c
 harness-lab setup codex
 ```
 
-Use `--project PATH` to target another directory. Harness Lab records installed file hashes in `.harness-lab/setup.json`. [Setup definitions and harness instructions](setups/README.md)
+Use `--project PATH` to target another directory. [Setup definitions and harness instructions](setups/README.md)
+
+The setup includes four advisory reviewers you can call when you need a focused second opinion.
+
+| Reviewer | Use it to |
+| --- | --- |
+| `staff-code-reviewer` | Review consequential code changes and their tests before integration |
+| `staff-security-reviewer` | Check changed trust boundaries, access controls, or sensitive data flows |
+| `ml-release-reviewer` | Assess release evidence, compatibility, and rollback for an ML change |
+| `production-investigator` | Compare incident hypotheses and choose the next check |
 
 ### Evaluate a candidate skill
 
@@ -58,17 +81,13 @@ Submit the same prompt with the same model and settings in both sessions. Use th
 | OpenCode | `opencode` | — |
 | Hermes | `hermes` | — |
 
-The current automated Codex backend uses a Responses-compatible endpoint. [Supported tasks and extension guide](benchmarks/README.md)
+The automated Codex backend uses bubblewrap on Linux and accepts hosted or local models through a Responses-compatible endpoint. Run a separate comparison for each model you want to test. [Supported tasks and extension guide](benchmarks/README.md)
 
 ## Repository layout
 
 - [`setups/`](setups/) holds setup manifests, shared guidance, and harness definitions.
 - [`benchmarks/`](benchmarks/README.md) documents the tasks, how to add one, and how to extend the runner to another harness.
 - [`research/`](research/) holds measured reports and their recorded results.
-
-## Research
-
-The first pilot compared the default Codex setup with and without `verification-methodology` on an ML release-evidence task. None of the six attempts completed the task, so the report recommends keeping the baseline. [Read the benchmark report](research/2026-12-08-verification-methodology/README.md)
 
 ## Development
 
