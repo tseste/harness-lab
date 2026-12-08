@@ -6,22 +6,22 @@
   "requires_git_root": false,
   "files": [
     {
-      "source": "agent-stack/claude/ml-release-reviewer.md",
+      "source": "setups/claude-code/ml-release-reviewer.md",
       "target": ".claude/agents/ml-release-reviewer.md",
       "sha256": "7826161c54b87cab8e5bbfd25fdb65177feebd4db9ee36fbabd22f6147fe0ca9"
     },
     {
-      "source": "agent-stack/claude/production-investigator.md",
+      "source": "setups/claude-code/production-investigator.md",
       "target": ".claude/agents/production-investigator.md",
       "sha256": "3a2167d42ed746534f5971a72ff41e32c296c8df6d1b5784aecd02f500fe82f2"
     },
     {
-      "source": "agent-stack/claude/staff-code-reviewer.md",
+      "source": "setups/claude-code/staff-code-reviewer.md",
       "target": ".claude/agents/staff-code-reviewer.md",
       "sha256": "8e3b8dd234678d416b00414922570ab041ebef6a10c39817560e3974db6d234a"
     },
     {
-      "source": "agent-stack/claude/staff-security-reviewer.md",
+      "source": "setups/claude-code/staff-security-reviewer.md",
       "target": ".claude/agents/staff-security-reviewer.md",
       "sha256": "a84cf7c6bb6617014775b2277e8bafe9882b96f47344ff864f4a6ad9353f3c95"
     }

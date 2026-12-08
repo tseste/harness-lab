@@ -9,7 +9,7 @@
       {
         "id": "code-review-excellence",
         "use_when": "Review the affected callers, expected behavior and evidence for a concrete finding before integration.",
-        "screening_id": "24"
+        "source": "https://github.com/wshobson/agents/blob/0874a27b17a22e2b7c2e2bcd725768e0803cad06/plugins/developer-essentials/skills/code-review-excellence/SKILL.md"
       }
     ]
   },
@@ -23,12 +23,12 @@
       {
         "id": "secure-software-engineering",
         "use_when": "Inspect a changed trust boundary and its expected control against the code or configuration.",
-        "screening_id": "41"
+        "source": "https://github.com/magnus919/agent-skills/blob/06ca706ecaa80f6afb31ae28eb160d39372b7267/secure-software-engineering/SKILL.md"
       },
       {
         "id": "privacy-engineering",
         "use_when": "Check purpose, access and retention when the change adds a sensitive field or alters a data flow.",
-        "screening_id": "43"
+        "source": "https://github.com/magnus919/agent-skills/blob/06ca706ecaa80f6afb31ae28eb160d39372b7267/privacy-engineering/SKILL.md"
       }
     ]
   },
@@ -42,12 +42,12 @@
       {
         "id": "verification-methodology",
         "use_when": "Judge whether the baseline and candidate evidence establishes the release criteria on the affected slices.",
-        "screening_id": "48"
+        "source": "https://github.com/magnus919/agent-skills/blob/06ca706ecaa80f6afb31ae28eb160d39372b7267/verification-methodology/SKILL.md"
       },
       {
         "id": "dependency-upgrade",
         "use_when": "Check compatibility across runtime, artifacts and rollback when a dependency changes.",
-        "screening_id": "20"
+        "source": "https://github.com/wshobson/agents/blob/0874a27b17a22e2b7c2e2bcd725768e0803cad06/plugins/framework-migration/skills/dependency-upgrade/SKILL.md"
       }
     ]
   },
@@ -61,12 +61,12 @@
       {
         "id": "systematic-debugging",
         "use_when": "Separate competing explanations using a check that distinguishes them.",
-        "screening_id": "21"
+        "source": "https://github.com/obra/superpowers/blob/bb92a77741419a4ab5f06e711a283343f1ada0c3/skills/systematic-debugging/SKILL.md"
       },
       {
         "id": "site-reliability-engineering",
         "use_when": "Assess user impact, mitigation options and evidence of recovery against the service objectives.",
-        "screening_id": "32"
+        "source": "https://github.com/magnus919/agent-skills/blob/06ca706ecaa80f6afb31ae28eb160d39372b7267/site-reliability-engineering/SKILL.md"
       }
     ]
   }

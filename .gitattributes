@@ -1,6 +1,3 @@
-# Preserve the original trial evidence byte-for-byte, including whitespace.
-trials/** -text -whitespace
-results/** -text -whitespace
-
-# Python's CSV writer emits standard CRLF records.
-*.csv whitespace=cr-at-eol
+# Keep pinned fixture inputs and recorded measurements byte-for-byte.
+benchmarks/** -text
+research/**/results.json -text

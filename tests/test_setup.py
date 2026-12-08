@@ -72,8 +72,6 @@ class SetupTests(unittest.TestCase):
             project, root = Path(temporary), Path(bundle)
             source = published_root()
             shutil.copytree(source / "setups", root / "setups")
-            shutil.copytree(source / "agent-stack", root / "agent-stack")
-            shutil.copyfile(source / "production-ml-working-agreement.md", root / "production-ml-working-agreement.md")
             apply_setup(project, "codex")
             manifest_path = root / "setups/manifest.json"
             manifest = json.loads(manifest_path.read_bytes())

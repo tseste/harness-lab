@@ -1,6 +1,6 @@
 # Applying engineering judgment to production ML
 
-Use this alongside the [shared judgment guide](agent-stack/JUDGMENT.md). Start with the service's own evidence. The questions below apply to the parts of the release that could change.
+Use this alongside the [shared judgment guide](JUDGMENT.md). Start with the service's own evidence. The questions below apply to the parts of the release that could change.
 
 **Identify the behavior at stake.** Trace one affected prediction, training example or batch record from input to consumer. A runtime upgrade can change feature ordering, missing-value handling or numerical behavior while the model weights stay the same. Specify which behavior the team promises and who experiences a regression.
 

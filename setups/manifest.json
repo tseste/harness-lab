@@ -4,37 +4,37 @@
   "release": "v0.1.0",
   "shared_files": [
     {
-      "source": "agent-stack/JUDGMENT.md",
+      "source": "setups/JUDGMENT.md",
       "target": ".agent-setup/JUDGMENT.md",
       "sha256": "586ebddf927f9ce464baa9ba927feac03e2f8095b33028c553f25651a8b21e7d"
     },
     {
-      "source": "agent-stack/ROUTING.md",
+      "source": "setups/ROUTING.md",
       "target": ".agent-setup/ROUTING.md",
       "sha256": "3ce32aa387f7659ac50c733fd16af411c0dca7a920185e924320984de22396aa"
     },
     {
-      "source": "production-ml-working-agreement.md",
+      "source": "setups/production-ml-working-agreement.md",
       "target": ".agent-setup/production-ml-working-agreement.md",
-      "sha256": "2a40e67d405d1972382b10fb410bd15b07e62cf664752f28a245058f26619dc9"
+      "sha256": "8ed469b3649e3393c004da4b6534ff68c95a5155f25f10a740ecd76c0f695af2"
     }
   ],
   "harnesses": {
     "codex": {
       "manifest": "setups/codex.json",
-      "sha256": "41cf7912050fe66489b4537c52d9a799a8b6733ffdfa4ad3ba7ed7f309b45138"
+      "sha256": "796d56d7d43936ee32f0df4ec9f508292ecdef69be848373645554f6c7ccc716"
     },
     "claude-code": {
       "manifest": "setups/claude-code.json",
-      "sha256": "4f50cb1d0cb1ff6a5216d8af7f0de998ca77a4a122ec0195f3d124f7e1df58a1"
+      "sha256": "a9b76575dedf8959690537e23675994c6d821e2d67fc5a0464bdd5075011a553"
     },
     "opencode": {
       "manifest": "setups/opencode.json",
-      "sha256": "fd615ade26b6c98bd2159ffd8d1ca89fdc8ada6b35f3a3aacc105e2bbbf73549"
+      "sha256": "b322d3a6cba086cd5de3b45dcb6d688f4f460e66ed1d149d014a177a5f4bfe29"
     },
     "hermes": {
       "manifest": "setups/hermes.json",
-      "sha256": "b9aeee028e5586a0e25528997e4f5829e721d6b4b07e28a3f03667c7f49af377"
+      "sha256": "dcb3e29d9c8efe6cd6c437f63d0c6398790823c867e0c9bc4bd07d0254be3a0a"
     }
   }
 }

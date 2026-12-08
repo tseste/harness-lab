@@ -32,7 +32,7 @@ Two completed candidate attempts ended by asking for a process session ID. One b
 
 The agent had to reconcile deployed model metadata against expected metadata, check a prior passing summary, and write a JSON verdict with the exact mismatched artifact IDs. The two new-behavior checks score the verdict. The three preservation checks verify that the input evidence stays intact. The starter scored 0/2 and 3/3, and a known-correct verdict scored 2/2 and 3/3. [Benchmark fixture](../../benchmarks/release-verification)
 
-Each arm used Codex CLI `0.172.0-alpha.2` with the pinned Harness Lab `v0.1.0` setup. The only workspace addition in the candidate arm was the seven-file `verification-methodology` bundle at revision `06ca706ecaa80f6afb31ae28eb160d39372b7267`. I selected it because the earlier screening showed it could define checks against independent evidence. [Candidate source](https://github.com/magnus919/agent-skills/tree/06ca706ecaa80f6afb31ae28eb160d39372b7267/verification-methodology) · [Earlier screening case](../../results/48.md)
+Each arm used Codex CLI `0.172.0-alpha.2` with the pinned Harness Lab `v0.1.0` setup. The only workspace addition in the candidate arm was the seven-file `verification-methodology` bundle at revision `06ca706ecaa80f6afb31ae28eb160d39372b7267`. I selected it because the earlier screening showed it could define checks against independent evidence. [Candidate source](https://github.com/magnus919/agent-skills/tree/06ca706ecaa80f6afb31ae28eb160d39372b7267/verification-methodology) · [Historical screening case](https://github.com/tseste/harness-lab/blob/a5566fe611bda3264a2f2beb324d5f13b88ee060/results/48.md)
 
 Every trial started with a fresh workspace and profile. Codex used the primary agent with project guidance, bundled skills disabled, and delegate tools disabled. The sandbox exposed only the fixed local inference route. The network-disabled verifier ran after the agent exited or reached its 300-second limit.
 
@@ -46,7 +46,7 @@ Before this study I started the upstream Oracle serving task. Its first baseline
 
 ## Reproduce the comparison
 
-With this fixture in the checkout, the pinned candidate bundle in `./verification-methodology`, and the local Responses endpoint running with the settings above, run the CLI from the repository root. It stores both arm manifests, traces, verifiers and the Markdown and JSON reports in the run directory it prints. [Evaluation instructions](../../evals/README.md)
+With this fixture in the checkout, the pinned candidate bundle in `./verification-methodology`, and the local Responses endpoint running with the settings above, run the CLI from the repository root. It stores both arm manifests, traces, verifiers and the Markdown and JSON reports in the run directory it prints. [Benchmark instructions](../../benchmarks/README.md)
 
 ```bash
 export HARNESS_LAB_INFERENCE_URL=http://127.0.0.1:49189/v1
