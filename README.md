@@ -26,17 +26,33 @@ One baseline attempt failed at the backend and one candidate attempt timed out. 
 
 ## Installation
 
+macOS and Linux:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tseste/harness-lab/main/install.sh | sh
 ```
 
-The installer uses `uv tool install` and obtains uv and Python when needed. It resolves the latest stable GitHub release to an exact commit and uses `main` when there’s no release.
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/tseste/harness-lab/main/install.ps1 | iex
+```
+
+Both installers use `uv tool install` with the evaluation extra, including pytest. They obtain uv and Python 3.11 or newer when needed. Each resolves the latest stable GitHub release to an exact commit and uses `main` when there’s no release.
+
+If the tool bin directory is missing from `PATH`, follow uv's printed PATH instruction.
 
 To pin an installation, pass a tag in `vX.Y.Z` form or a full commit hash.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tseste/harness-lab/main/install.sh | sh -s -- vX.Y.Z
 ```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/tseste/harness-lab/main/install.ps1))) -Revision vX.Y.Z
+```
+
+Installation and project setup run natively on Windows. Automated evaluation currently requires Linux and bubblewrap.
 
 ## Usage
 
