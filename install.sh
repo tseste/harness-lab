@@ -4,10 +4,34 @@ set -eu
 command -v curl >/dev/null 2>&1 || { echo "curl is required." >&2; exit 1; }
 uv_command=$(command -v uv || true)
 temporary_uv=
-trap 'if [ -n "$temporary_uv" ]; then rm -rf "$temporary_uv"; fi' 0
+temporary_uv_identity=
+cleanup() {
+    cleanup_status=$?
+    trap - 0
+    if [ -n "$temporary_uv_identity" ] && [ ! -L "$temporary_uv" ]; then
+        (
+            CDPATH= cd -P "$temporary_uv" || exit
+            [ "$(pwd -P)" = "$temporary_uv" ] || exit
+            [ "$(ls -di .)" = "$temporary_uv_identity" ] || exit
+            rm -f ./uv ./uvx ./uv-installer.sh
+            [ ! -L "$temporary_uv" ] || exit
+            [ "$(CDPATH= cd -P "$temporary_uv" && ls -di .)" = "$temporary_uv_identity" ] || exit
+            rmdir "$temporary_uv" 2>/dev/null || :
+        ) || :
+    fi
+    exit "$cleanup_status"
+}
+trap cleanup 0
 trap 'exit 1' HUP INT TERM
 if [ -z "$uv_command" ]; then
-    temporary_uv=$(mktemp -d)
+    temporary_parent=${TMPDIR:-/tmp}
+    case "$temporary_parent" in
+        /*) ;;
+        *) temporary_parent="$(pwd -P)/$temporary_parent" ;;
+    esac
+    temporary_parent=$(CDPATH= cd -P "$temporary_parent" && pwd -P)
+    temporary_uv=$(mktemp -d "$temporary_parent/harness-lab-uv.XXXXXXXX")
+    temporary_uv_identity=$(CDPATH= cd -P "$temporary_uv" && ls -di .)
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
         https://github.com/astral-sh/uv/releases/latest/download/uv-installer.sh \
         --output "$temporary_uv/uv-installer.sh"
