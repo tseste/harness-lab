@@ -38,25 +38,27 @@ Use `--project PATH` to target another directory. Harness Lab records installed 
 
 ### Evaluate a candidate skill
 
-Codex evaluations require Linux, `bubblewrap`, and a Responses-compatible model endpoint. Put the candidate skill in a directory containing `SKILL.md`. This example uses the OpenAI API and assumes `OPENAI_API_KEY` is set.
+Run a manual comparison with the harness you already use. Apply the same setup to two fresh copies of the benchmark workspace, then add the candidate skill to one copy. Sign in through the harness and start a fresh session from each workspace.
 
-```sh
-export HARNESS_LAB_INFERENCE_URL=https://api.openai.com/v1
-export HARNESS_LAB_INFERENCE_API_KEY="$OPENAI_API_KEY"
-harness-lab eval --harness codex --task serving --skill ./candidate \
-  --repeats 3 --model YOUR_EXACT_MODEL_ID
-```
+| Harness | Sign in with a subscription | Start a session |
+| --- | --- | --- |
+| Codex | Run `codex login` and choose **Sign in with ChatGPT** | `codex` |
+| Claude Code | Run `claude auth login` and sign in to your Claude account | `claude` |
+| OpenCode | Open `opencode --standalone`, run `/connect`, and choose **Sign in with ChatGPT** under OpenAI or connect your OpenCode Go account | `opencode --standalone` |
+| Hermes | Run `hermes model` and select **ChatGPT or Codex Subscription** | `hermes` |
 
-The runner grades each workspace after the agent stops. It scores the requested behavior and checks that existing behavior is preserved. Open the printed `report.md` for the comparison and `report.json` for the measurements. [Benchmark tasks, saved baselines, and local models](benchmarks/README.md)
+Submit the same prompt with the same model and settings in both sessions. Use the supplied verifier to compare correctness and record elapsed time and token use when available. [Run a subscription comparison](benchmarks/subscriptions.md)
 
 ## Supported harnesses
 
-| Harness | Setup argument | Evaluations |
+| Harness | Setup argument | Automated `harness-lab eval` |
 | --- | --- | --- |
 | Codex | `codex` | Supported |
 | Claude Code | `claude-code` | — |
 | OpenCode | `opencode` | — |
 | Hermes | `hermes` | — |
+
+The automated runner uses a Responses-compatible endpoint. [Configure an automated benchmark](benchmarks/README.md)
 
 ## Repository layout
 

@@ -1,5 +1,7 @@
 # Benchmark a candidate skill
 
+This guide covers automated `harness-lab eval` runs. For a comparison using your harness’s own sign-in, see the [subscription walkthrough](subscriptions.md).
+
 Install Harness Lab and the Codex CLI. Measured execution currently supports Codex on Linux, with bubblewrap user/PID/network namespaces and a Responses-compatible endpoint.
 
 From a checkout, prefix CLI commands with `uv run --extra eval`.
