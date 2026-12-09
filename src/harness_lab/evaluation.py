@@ -23,6 +23,8 @@ IDENTITY_KEYS = ("harness", "model", "reasoning_effort", "backend", "timeout_sec
                  "agent_binary_sha256", "inference_identity", "grader_identity", "execution_sha256")
 SOURCE_DATA = Path(__file__).resolve().parents[2] / "benchmarks"
 DATA = SOURCE_DATA if SOURCE_DATA.is_dir() else Path(__file__).parent / "data" / "benchmarks"
+NAMED_TASKS = {"api-pagination", "checkout-incident", "network-segmentation",
+               "release-verification", "serving", "training-data-quality"}
 IGNORED = {"__pycache__", ".pytest_cache", ".git"}
 
 
@@ -63,7 +65,7 @@ def copy_input(source: Path, destination: Path):
 
 
 def task_source(value: str):
-    named_task = value in {"serving", "release-verification"}
+    named_task = value in NAMED_TASKS
     source = DATA / value if named_task else Path(value).expanduser().resolve()
     if not source.is_dir():
         raise ValueError(f"Unknown task or missing task directory: {value}")

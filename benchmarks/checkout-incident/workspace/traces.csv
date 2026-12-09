@@ -1,0 +1,7 @@
+id,time,service,revision,operation,duration_ms,result,detail
+T-01,11:04:00Z,checkout,17,authorize-payment,62,ok,client timeout 250ms
+T-02,11:08:00Z,search,42,lookup,390,ok,index warming
+T-03,11:08:01Z,payments,8,authorize,61,ok,trace authorization-72
+T-04,11:08:01Z,checkout,18,authorize-payment,25,timeout,trace authorization-72 canceled at client timeout
+T-05,11:08:03Z,checkout,17,authorize-payment,64,ok,client timeout 250ms
+T-06,11:24:00Z,payments,8,authorize,58,ok,trace authorization-93

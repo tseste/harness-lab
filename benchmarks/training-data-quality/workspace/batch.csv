@@ -1,0 +1,10 @@
+row_id,entity_id,split,label,schema_version,balance_ratio
+R01,E101,train,1,v3,0.26
+R02,E102,train,,v3,0.34
+R03,E103,train,1,v2,0.41
+R04,E104,train,1,v3,NaN
+R05,E105,train,0,v3,0.18
+R06,E106,train,3,v2,-0.30
+R07,E105,holdout,0,v3,0.21
+R08,E107,holdout,1,v3,1
+R09,E108,train,0,v3,0

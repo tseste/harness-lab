@@ -1,0 +1,9 @@
+{
+  "edge": {"listeners": [443]},
+  "orders-api": {"listeners": [8443]},
+  "orders-db": {"listeners": [5432]},
+  "export-worker": {"listeners": []},
+  "metrics-gateway": {"listeners": [443]},
+  "legacy-collector": {"listeners": [9090]},
+  "payments-db": {"listeners": [5432]}
+}

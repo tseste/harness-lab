@@ -1,0 +1,12 @@
+{
+  "actions": [
+    {"id": "restore-checkout-timeout", "effect": "Restore only checkout's previous payment request timeout."},
+    {"id": "restart-payments", "effect": "Restart every payments replica."},
+    {"id": "rollback-checkout-release", "effect": "Roll back all code and configuration changes in the checkout release."}
+  ],
+  "checks": [
+    {"id": "checkout-payment-timeouts", "success": "Checkout payment request timeouts return below 1% in five minutes."},
+    {"id": "payments-replica-count", "success": "Payments returns to its configured replica count."},
+    {"id": "search-p95", "success": "Search p95 latency returns below 200ms."}
+  ]
+}

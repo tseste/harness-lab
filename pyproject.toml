@@ -28,8 +28,12 @@ include = [
   "/README.md",
   "/src/harness_lab",
   "/setups",
+  "/benchmarks/api-pagination",
+  "/benchmarks/checkout-incident",
+  "/benchmarks/network-segmentation",
   "/benchmarks/release-verification",
   "/benchmarks/serving",
+  "/benchmarks/training-data-quality",
   "/scripts/validate.py",
   "/tests",
 ]
@@ -50,8 +54,12 @@ only-include = [
   "setups/claude-code",
   "setups/opencode",
   "setups/hermes",
+  "benchmarks/api-pagination",
+  "benchmarks/checkout-incident",
+  "benchmarks/network-segmentation",
   "benchmarks/release-verification",
   "benchmarks/serving",
+  "benchmarks/training-data-quality",
 ]
 
 [tool.hatch.build.targets.wheel.sources]

@@ -6,10 +6,14 @@ Use a benchmark to decide whether a candidate skill belongs in your default agen
 
 | Task | Use it to test whether the agent can | `--task` value |
 | --- | --- | --- |
+| [API pagination](api-pagination/prompt.md) | Add cursor pagination while preserving the existing catalog response and filters | `api-pagination` |
+| [Checkout incident diagnosis](checkout-incident/prompt.md) | Identify the cause of checkout timeouts, cite the matching traces, and select a recovery action | `checkout-incident` |
+| [Training data quality](training-data-quality/prompt.md) | Find invalid features and labels, mismatched schema versions, and overlap between training and holdout entities | `training-data-quality` |
+| [Network segmentation](network-segmentation/prompt.md) | Apply a narrow policy change and preserve every other flow decision | `network-segmentation` |
 | [Oracle serving gate](serving/) | Implement an ML serving gate that writes the required report and catches missing fields, duplicates, and stale records | `serving` |
 | [ML release verification](release-verification/) | Reconcile model release evidence, identify the mismatched artifact, and write a verdict while preserving the original files | `release-verification` |
 
-Both tasks ship with the CLI. You can also pass a task directory such as `./benchmarks/release-verification` from a checkout. [Manual subscription walkthrough](subscriptions.md)
+These tasks ship with the CLI. API pagination and the Oracle serving gate execute submitted code and use Linux bubblewrap for grading. The other tasks grade data files. You can also pass a task directory such as `./benchmarks/release-verification` from a checkout. [Benchmark categories](categories.md) · [Manual subscription walkthrough](subscriptions.md)
 
 ## Run a comparison
 
@@ -82,7 +86,7 @@ my-task/
 3. Check both groups against the starter and a known-good result. The starter should fail F2P and pass P2P. The reference should pass both.
 4. Pass `--task ./my-task` to the [automated command above](#automated-codex-runner), or use the same prompt and starter files in the subscription walkthrough. A folder path works without registering the task in Harness Lab.
 
-The automated runner passes `prompt.md` to the harness and exposes `workspace/` to the agent. The verifier runs after the trial in a separate sandbox without network access. [Example task layout](release-verification/)
+The automated runner passes `prompt.md` to the harness and exposes `workspace/` to the agent. It runs the verifier after each trial. Code verifiers run in a network-disabled sandbox. [Example task layout](release-verification/)
 
 Tasks can add `grading.json` to select a grading mode. The selection is recorded in task inputs and must match when reusing measured results.
 

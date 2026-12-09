@@ -1,0 +1,5 @@
+{
+  "ticket": "NET-218",
+  "add": {"source": "export-worker", "destination": "metrics-gateway", "port": 443},
+  "remove": {"source": "export-worker", "destination": "legacy-collector", "port": 9090}
+}

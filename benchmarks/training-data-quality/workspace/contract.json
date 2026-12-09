@@ -1,0 +1,9 @@
+{
+  "schema_version": "v3",
+  "checks": [
+    {"field": "schema_version", "requirement": "Match the declared schema version.", "reason": "schema_mismatch"},
+    {"field": "label", "requirement": "Exactly 0 or 1. Blank labels are invalid.", "reason": "invalid_label"},
+    {"field": "balance_ratio", "requirement": "A finite number in the inclusive range 0 to 1.", "reason": "invalid_feature"},
+    {"field": "entity_id", "requirement": "An entity appearing in any holdout row is excluded from training.", "reason": "entity_in_holdout"}
+  ]
+}

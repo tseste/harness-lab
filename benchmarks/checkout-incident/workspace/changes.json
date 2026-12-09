@@ -1,0 +1,5 @@
+[
+  {"id": "D-01", "time": "11:00:00Z", "service": "search", "change": "index refresh interval", "before": "60s", "after": "30s"},
+  {"id": "D-02", "time": "11:06:00Z", "service": "checkout", "change": "payment request timeout", "before": "250ms", "after": "25ms"},
+  {"id": "D-03", "time": "11:20:00Z", "service": "payments", "change": "log level", "before": "info", "after": "debug"}
+]

@@ -1,0 +1,10 @@
+{
+  "default": "deny",
+  "allow": [
+    {"source": "edge", "destination": "orders-api", "port": 8443},
+    {"source": "orders-api", "destination": "orders-db", "port": 5432},
+    {"source": "export-worker", "destination": "orders-api", "port": 8443},
+    {"source": "export-worker", "destination": "legacy-collector", "port": 9090},
+    {"source": "metrics-gateway", "destination": "legacy-collector", "port": 9090}
+  ]
+}
