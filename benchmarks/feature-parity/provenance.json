@@ -1,0 +1,32 @@
+{
+  "repository": "https://github.com/oracle-samples/mlops-bench",
+  "revision": "8f48b685df0491af048bde4b56c7917d0e42d336",
+  "upstream_path": "dataset/mlops-bench/01_GOOGLECLOUDPLATFORM__MLOPS_WITH_VERTEX_AI/02_feature_engineering/MLO-01_GOOGLECLOUDPLATFORM__MLOPS_WITH_VERTEX_AI-02_FEATURE_ENGINEERING",
+  "license": "Apache-2.0",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "path": "problem.json",
+      "sha256": "33c1fd23a69a82d78fd5dd5b91745a420a728c8a665b7f2a507bc1ac3323932a"
+    },
+    {
+      "path": "repo/mlops_bench_contracts/__init__.py",
+      "sha256": "beb038b337d0cda2bcebe952aa12e98ac4fd1c80503cf217660a87a21a883bb1"
+    },
+    {
+      "path": "repo/mlops_bench_contracts/feature_parity.py",
+      "sha256": "3fb0b7811a0f090b78911d5d563317bec2e0c63bc9b006c32b47ed4b09b1f377"
+    },
+    {
+      "path": "tests/test_f2p.py",
+      "sha256": "24c4b3c47cddfcc73ccdf31b8ddb3c47689f5c5b95c39eafa4d0fef6782e09e8"
+    },
+    {
+      "path": "tests/test_p2p.py",
+      "sha256": "9ccd11a1f550e56c1ed7eafc5ca53b354321857b7329f30b68a606dd55a9e12f"
+    }
+  ]
+}

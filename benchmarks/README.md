@@ -1,19 +1,29 @@
 # Benchmarks
 
-Use a benchmark to decide whether a candidate skill belongs in your default agent setup. Run the same task on the same harness and model with your current setup and with one skill added. Check correctness first, then compare time and token use across comparable attempts. [Example decision](../research/2026-12-08-verification-methodology/README.md)
+Use a benchmark to decide whether a change belongs in your default agent setup. Run the same problems on the same harness and model with your current setup and with the proposed change. Check correctness first, then compare time and token use across comparable attempts. [Example decision](../research/2026-12-08-verification-methodology/README.md)
 
-## Supported tasks
+## Supported suites
 
-| Task | Use it to test whether the agent can | `--task` value |
+| `--task` | `--perspective` | Problems |
+| --- | --- | --- |
+| `implement` | `ml` | [Serving gate](serving/provenance.json), [offline/online feature parity](feature-parity/provenance.json), [monitoring gate](monitoring-regression/provenance.json) |
+
+This suite tests implementation of ML quality gates using Oracle MLOps-Bench starter code and tests. The three problems share a gate pattern and use small Python fixtures. Each problem verifies new behavior and preservation of the existing API. The report shows a suite summary and separate results for each problem so gains on one cannot hide a regression on another. [Pinned Oracle MLOps-Bench revision](https://github.com/oracle-samples/mlops-bench/tree/8f48b685df0491af048bde4b56c7917d0e42d336)
+
+## Individual problems
+
+| Problem | Use it to test whether the agent can | `--task` value without `--perspective` |
 | --- | --- | --- |
 | [API pagination](api-pagination/prompt.md) | Add cursor pagination while preserving the existing catalog response and filters | `api-pagination` |
 | [Checkout incident diagnosis](checkout-incident/prompt.md) | Identify the cause of checkout timeouts, cite the matching traces, and select a recovery action | `checkout-incident` |
 | [Training data quality](training-data-quality/prompt.md) | Find invalid features and labels, mismatched schema versions, and overlap between training and holdout entities | `training-data-quality` |
 | [Network segmentation](network-segmentation/prompt.md) | Apply a narrow policy change and preserve every other flow decision | `network-segmentation` |
 | [Oracle serving gate](serving/) | Implement an ML serving gate that writes the required report and catches missing fields, duplicates, and stale records | `serving` |
+| [Oracle feature parity gate](feature-parity/) | Implement a quality gate for offline and online feature records | `feature-parity` |
+| [Oracle monitoring gate](monitoring-regression/) | Implement a quality gate for model observability records | `monitoring-regression` |
 | [ML release verification](release-verification/) | Reconcile model release evidence, identify the mismatched artifact, and write a verdict while preserving the original files | `release-verification` |
 
-These tasks ship with the CLI. API pagination and the Oracle serving gate execute submitted code and use Linux bubblewrap for grading. The other tasks grade data files. You can also pass a task directory such as `./benchmarks/release-verification` from a checkout. [Benchmark categories](categories.md) · [Manual subscription walkthrough](subscriptions.md)
+These problems ship with the CLI. API pagination and the three Oracle cases execute submitted code and use Linux bubblewrap for grading. The other problems grade data files. You can also pass a task directory such as `./benchmarks/release-verification` from a checkout. [Benchmark categories](categories.md) · [Manual subscription walkthrough](subscriptions.md)
 
 ## Run a comparison
 
@@ -22,12 +32,14 @@ These tasks ship with the CLI. API pagination and the Oracle serving gate execut
 Sign in with `codex login` and run the comparison from the project you want to measure.
 
 ```sh
-harness-lab eval --harness codex --task release-verification \
+harness-lab eval --harness codex --task implement --perspective ml \
   --change skill ./verification-methodology --repeats 3 \
   --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
 ```
 
 The runner starts fresh Codex sessions in temporary task directories under your project. Codex loads your usual profile, project instructions, and permissions. The runner adds the skill only in candidate directories and alternates the order of baseline and candidate attempts. Use `--agent-version` to require an exact CLI version.
+
+`--repeats` applies to each problem in each arm. The example runs 18 attempts and produces one report.
 
 Use `--change instructions ./candidate.md` to test a complete replacement for the Git project root’s `AGENTS.md`. On Linux, bubblewrap presents a snapshot of the original file to baseline sessions and the replacement file to candidate sessions at the same path. The report includes the unified diff and the observed instruction text match. `--skill DIR` remains a shortcut for `--change skill DIR`.
 
@@ -84,7 +96,7 @@ my-task/
 1. Write the task and expected output in `prompt.md`. Put the starting files the agent needs in `workspace/`.
 2. Add at least one Pytest check in each verifier. F2P checks the behavior or artifact the agent must produce. P2P checks behavior or input data the agent must preserve. Keep test cases and reference answers outside `workspace/`.
 3. Check both groups against the starter and a known-good result. The starter should fail F2P and pass P2P. The reference should pass both.
-4. Pass `--task ./my-task` to the [automated command above](#automated-codex-runner), or use the same prompt and starter files in the subscription walkthrough. A folder path works without registering the task in Harness Lab.
+4. Pass `--task ./my-task` to the [automated command above](#native-codex) without `--perspective`, or use the same prompt and starter files in the subscription walkthrough. A folder path works without registering the problem in Harness Lab.
 
 The automated runner passes `prompt.md` to the harness and exposes `workspace/` to the agent. It runs the verifier after each trial. Code verifiers run in a network-disabled sandbox. [Example task layout](release-verification/)
 
@@ -94,9 +106,9 @@ Tasks can add `grading.json` to select a grading mode. The selection is recorded
 | --- | --- |
 | `pytest` (default when absent) | The trusted verifier can import submitted modules and write to the workspace, preserving compatibility with existing Python tasks. Imported submissions share pytest's interpreter and can affect assertions or reports. Use this mode when that code is trusted. It does not isolate hostile code from scoring. Trusted verifier support files and parametrized tests remain supported. |
 | `data-only` | For trusted verifiers that only read artifacts, as in release verification. The workspace is read-only and is absent from Python's import path. The verifier must not explicitly load or execute workspace code. |
-| `serving-rpc-v1` | The shipped serving task's specific public API, with JSON inputs/results and artifacts beneath pytest's temporary directory. Submitted code executes in its own application sandbox. This adapter does not provide a general Python import interface. |
+| `serving-rpc-v1`, `feature-parity-rpc-v1`, `monitoring-rpc-v1` | Adapters for the shipped Oracle problems' public APIs. The tests exchange JSON and artifacts with submitted code running in a separate application sandbox. |
 
-For example, the release-verification task declares `{"mode": "data-only"}`. Other code tasks need their own application adapter to obtain the serving task's separation between submitted code and score generation. The default mode preserves their existing import behavior.
+For example, the release-verification task declares `{"mode": "data-only"}`. New code tasks can use their own application adapter to separate submitted code from score generation. To ship a curated suite, register its task and perspective and list the problems it runs. [Suite registry](../src/harness_lab/evaluation.py)
 
 ## Extend to another harness
 

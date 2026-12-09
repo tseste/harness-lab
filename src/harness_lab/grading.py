@@ -1,4 +1,4 @@
-"""Trusted pytest bootstrap and the serving task's isolated JSON API adapter.
+"""Trusted pytest bootstrap and the Oracle tasks' isolated JSON API adapter.
 
 This file is mounted into both jails. Only the ``worker`` entry point imports
 submitted Python; that jail has no verifier, JUnit output, or verifier process.
@@ -21,7 +21,12 @@ import types
 LIMIT = 4 * 1024 * 1024
 GROUP_TIMEOUT_SECONDS = 120
 TRUSTED_OVERHEAD_SECONDS = 30
-FUNCTIONS = ("describe_contract", "summarize_records", "evaluate_serving_window")
+ORACLE_APIS = {
+    "serving-rpc-v1": ("serving_gate", "evaluate_serving_window"),
+    "feature-parity-rpc-v1": ("feature_parity", "build_feature_parity_report"),
+    "monitoring-rpc-v1": ("monitoring_gate", "evaluate_observability_window"),
+}
+COMMON_FUNCTIONS = ("describe_contract", "summarize_records")
 CONSTANTS = ("STAGE", "REPO_KEY", "REQUIRED_FIELDS", "NUMERIC_FIELDS", "TIMESTAMP_FIELD",
              "ID_FIELD", "PRIMARY_METRIC_FIELD", "EXTRA_CONTRACT", "DEFAULT_THRESHOLDS")
 
@@ -45,17 +50,19 @@ def _reject_constant(value):
     raise ValueError(f"Unsupported JSON constant: {value}")
 
 
-def _worker():
+def _worker(mode):
     # This handshake precedes all submission imports. Its absence is a trusted
     # interpreter/sandbox fault, rather than a failed application import.
     protocol = sys.stdout.buffer
     protocol.write(_encode({"worker_protocol": 1}))
     protocol.flush()
+    module_name, entry_point = ORACLE_APIS[mode]
+    functions = (*COMMON_FUNCTIONS, entry_point)
     sys.path.insert(0, "/workspace")
     with contextlib.redirect_stdout(sys.stderr):
         try:
-            module = importlib.import_module("mlops_bench_contracts.serving_gate")
-            ready = {"ready": True, "functions": {name: callable(getattr(module, name, None)) for name in FUNCTIONS}}
+            module = importlib.import_module(f"mlops_bench_contracts.{module_name}")
+            ready = {"ready": True, "functions": {name: callable(getattr(module, name, None)) for name in functions}}
         except BaseException as error:
             module = None
             ready = {"ready": False, "error": f"{type(error).__name__}: {error}"}
@@ -69,10 +76,10 @@ def _worker():
                     raise RuntimeError(ready["error"])
                 if request["operation"] == "get" and request["name"] in CONSTANTS:
                     value = getattr(module, request["name"])
-                elif request["operation"] == "call" and request["name"] in FUNCTIONS:
+                elif request["operation"] == "call" and request["name"] in functions:
                     value = getattr(module, request["name"])(*request["args"], **request["kwargs"])
                 else:
-                    raise ValueError("Unsupported serving API request")
+                    raise ValueError("Unsupported Oracle task API request")
             response = _encode({"ok": True, "value": value})
         except BaseException as error:
             response = _encode({"ok": False, "error": f"{type(error).__name__}: {error}"})
@@ -81,12 +88,12 @@ def _worker():
 
 
 class _Application:
-    def __init__(self):
+    def __init__(self, mode):
         self.error = None
         self.deadline = time.monotonic() + TRUSTED_OVERHEAD_SECONDS
-        self.functions = {name: True for name in FUNCTIONS}
+        self.functions = dict.fromkeys((*COMMON_FUNCTIONS, ORACLE_APIS[mode][1]), True)
         self.buffer = b""
-        self.artifacts = Path(tempfile.mkdtemp(prefix="serving-app-", dir="/logs"))
+        self.artifacts = Path(tempfile.mkdtemp(prefix="oracle-app-", dir="/logs"))
         self.log = (self.artifacts / "application.log").open("wb")
         # A second PID/user/mount/network namespace keeps the submission apart
         # from pytest and its reports. Only application artifacts cross back.
@@ -100,7 +107,7 @@ class _Application:
                    "--bind", str(self.artifacts), "/tmp", "--chdir", "/workspace", "--clearenv",
                    "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp/home",
                    "--setenv", "LANG", "C.UTF-8", sys.executable, "-I", "-S",
-                   "/driver/grading.py", "worker"]
+                   "/driver/grading.py", "worker", mode]
         try:
             self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                             stderr=self.log, bufsize=0)
@@ -117,7 +124,7 @@ class _Application:
             ready = self._read()
             if (isinstance(ready, dict) and ready.get("ready") is True
                     and set(ready) == {"ready", "functions"}
-                    and isinstance(ready["functions"], dict) and set(ready["functions"]) == set(FUNCTIONS)
+                    and isinstance(ready["functions"], dict) and ready["functions"].keys() == self.functions.keys()
                     and all(type(value) is bool for value in ready["functions"].values())):
                 self.functions = ready["functions"]
             elif (isinstance(ready, dict) and ready.get("ready") is False
@@ -216,15 +223,15 @@ class _Application:
         # Keep application stderr and artifacts beside verifier logs for review.
 
 
-class _ServingModule(types.ModuleType):
-    def __init__(self, application):
-        super().__init__("mlops_bench_contracts.serving_gate")
+class _OracleModule(types.ModuleType):
+    def __init__(self, name, application):
+        super().__init__(name)
         self._application = application
 
     def __getattr__(self, name):
         if name in CONSTANTS:
             return self._application.request("get", name)
-        if name not in FUNCTIONS:
+        if name not in self._application.functions:
             raise AttributeError(name)
         if not self._application.functions[name]:
             return None
@@ -236,7 +243,7 @@ class _ServingModule(types.ModuleType):
             if output_path is not None:
                 output_path = Path(output_path)
                 if not output_path.is_absolute() or ".." in output_path.parts or not output_path.is_relative_to("/tmp"):
-                    raise GraderFailure("Serving verifier output_path must be an absolute path beneath /tmp")
+                    raise GraderFailure("Oracle verifier output_path must be an absolute path beneath /tmp")
                 kwargs["output_path"] = str(output_path)
             value = self._application.request("call", name, args, kwargs)
             if not isinstance(value, dict):
@@ -257,12 +264,13 @@ def _verify(mode, purelib, arguments):
     import pytest
     application = None
     try:
-        if mode == "serving-rpc-v1":
-            application = _Application()
+        if mode in ORACLE_APIS:
+            application = _Application(mode)
+            module_name, _ = ORACLE_APIS[mode]
             package = types.ModuleType("mlops_bench_contracts")
             package.__path__ = []
-            proxy = _ServingModule(application)
-            package.serving_gate = proxy
+            proxy = _OracleModule(f"{package.__name__}.{module_name}", application)
+            setattr(package, module_name, proxy)
             sys.modules[package.__name__] = package
             sys.modules[proxy.__name__] = proxy
         elif mode == "pytest":
@@ -279,7 +287,7 @@ def _verify(mode, purelib, arguments):
 
 if __name__ == "__main__":
     if sys.argv[1] == "worker":
-        _worker()
+        _worker(sys.argv[2])
     elif sys.argv[1] == "verify":
         raise SystemExit(_verify(sys.argv[2], sys.argv[3], sys.argv[4:]))
     else:

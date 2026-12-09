@@ -80,12 +80,14 @@ The setup includes four advisory reviewers you can call when you need a focused 
 Run `codex login` once and choose **Sign in with ChatGPT**. From the project whose setup you want to measure, run the comparison with a model your Codex account supports.
 
 ```sh
-harness-lab eval --harness codex --task release-verification \
+harness-lab eval --harness codex --task implement --perspective ml \
   --change skill ./verification-methodology --repeats 3 \
   --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
 ```
 
 Each attempt starts with fresh task files and your normal Codex profile and project context. The candidate attempts also load the specified skill. The Markdown report lists observed configuration, correctness, preservation, wall time, and available token counts. It goes in the current directory. Use `--output FILE` to choose a destination. [Benchmark guide](benchmarks/README.md) · [Report template](src/harness_lab/report-template.md)
+
+The ML implementation suite runs three Oracle MLOps-Bench problems and shows the results for each problem in one report. With three repeats, it runs nine baseline and nine candidate attempts. Grading the suite requires Linux and bubblewrap. Use `--task release-verification` without `--perspective` for a single data-only benchmark.
 
 To test a full replacement of the project’s `AGENTS.md`, use `--change instructions ./candidate.md`. This uses a temporary file mount on Linux with bubblewrap. The report shows the file diff and whether the rendered instructions contained the selected text.
 

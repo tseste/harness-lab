@@ -147,7 +147,7 @@ class GradingTests(unittest.TestCase):
             with patch("harness_lab.grading.tempfile.mkdtemp", return_value=temporary), \
                     patch("harness_lab.grading.subprocess.Popen", return_value=process):
                 with self.assertRaisesRegex(GraderFailure, "before startup"):
-                    _Application()
+                    _Application("serving-rpc-v1")
 
 
 if __name__ == "__main__":

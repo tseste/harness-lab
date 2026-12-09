@@ -1,0 +1,32 @@
+{
+  "repository": "https://github.com/oracle-samples/mlops-bench",
+  "revision": "8f48b685df0491af048bde4b56c7917d0e42d336",
+  "upstream_path": "dataset/mlops-bench/01_GOOGLECLOUDPLATFORM__MLOPS_WITH_VERTEX_AI/05_monitoring_observability/MLO-01_GOOGLECLOUDPLATFORM__MLOPS_WITH_VERTEX_AI-05_MONITORING_OBSERVABILITY",
+  "license": "Apache-2.0",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "path": "problem.json",
+      "sha256": "2a16d59ef47b62d0d098970062662b532a963f756d0ccc6871bb5c1d77c3eccd"
+    },
+    {
+      "path": "repo/mlops_bench_contracts/__init__.py",
+      "sha256": "beb038b337d0cda2bcebe952aa12e98ac4fd1c80503cf217660a87a21a883bb1"
+    },
+    {
+      "path": "repo/mlops_bench_contracts/monitoring_gate.py",
+      "sha256": "a73e951b98934a2fc8453430fd8d9384117804540e5b22fe9a5b39f4130b888f"
+    },
+    {
+      "path": "tests/test_f2p.py",
+      "sha256": "ec431b112ce401df5bf549d9b9bbda5bd803c89f5814d95a8cb00ab8677431f0"
+    },
+    {
+      "path": "tests/test_p2p.py",
+      "sha256": "0b54b8464a646596142224916756c61378344cda30b87c58a07913f116924454"
+    }
+  ]
+}

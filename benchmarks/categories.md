@@ -31,12 +31,12 @@ Use recorded telemetry and configurations for verifiable operational decisions. 
 ## Machine learning
 
 17. [Data contracts and quality](training-data-quality/prompt.md)
-18. Feature engineering and training-serving parity
+18. [Feature engineering and training-serving parity](feature-parity/)
 19. Training and reproducibility
 20. Offline evaluation and model selection
 21. [Model serving and inference](serving/)
 22. [Model release and rollback decisions](release-verification/)
-23. Drift and monitoring
+23. [Drift and monitoring](monitoring-regression/)
 
 Check model behavior and the data, artifacts, and decisions around it. [Oracle MLOps-Bench](https://github.com/oracle-samples/mlops-bench) · [MLE-Bench](https://github.com/openai/mle-bench)
 

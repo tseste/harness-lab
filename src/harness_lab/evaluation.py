@@ -17,14 +17,17 @@ import time
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 
+from .grading import GROUP_TIMEOUT_SECONDS, ORACLE_APIS, TRUSTED_OVERHEAD_SECONDS
+
 SCHEMA = 1
 GROUPS = ("f2p", "p2p")
 IDENTITY_KEYS = ("harness", "model", "reasoning_effort", "backend", "timeout_seconds", "agent_version",
                  "agent_binary_sha256", "inference_identity", "grader_identity", "execution_sha256")
 SOURCE_DATA = Path(__file__).resolve().parents[2] / "benchmarks"
 DATA = SOURCE_DATA if SOURCE_DATA.is_dir() else Path(__file__).parent / "data" / "benchmarks"
-NAMED_TASKS = {"api-pagination", "checkout-incident", "network-segmentation",
-               "release-verification", "serving", "training-data-quality"}
+NAMED_TASKS = {"api-pagination", "checkout-incident", "feature-parity", "monitoring-regression",
+               "network-segmentation", "release-verification", "serving", "training-data-quality"}
+SUITES = {("implement", "ml"): ("serving", "feature-parity", "monitoring-regression")}
 IGNORED = {"__pycache__", ".pytest_cache", ".git"}
 
 
@@ -81,8 +84,9 @@ def task_source(value: str):
     else:
         prompt = (source / "prompt.md").read_text(encoding="utf-8")
     grading = read_json(source / "grading.json") if (source / "grading.json").is_file() else {"mode": "pytest"}
-    if grading not in ({"mode": "pytest"}, {"mode": "data-only"}, {"mode": "serving-rpc-v1"}):
-        raise ValueError("grading.json must select pytest, data-only, or serving-rpc-v1 mode")
+    modes = ("pytest", "data-only", *ORACLE_APIS)
+    if grading not in ({"mode": mode} for mode in modes):
+        raise ValueError("grading.json must select one of these modes: " + ", ".join(modes))
     inputs = {"prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
               "workspace": inventory(workspace), "verifier": inventory(verifier), "grading": grading}
     provenance = read_json(source / "provenance.json") if (source / "provenance.json").is_file() else None
@@ -155,7 +159,6 @@ def verifier_score(group, verifier, report, returncode, log):
 def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, *, mode="pytest"):
     """Run the frozen verifier only after the agent has exited, without networking."""
     from .execution import sandbox_command
-    from .grading import GROUP_TIMEOUT_SECONDS, TRUSTED_OVERHEAD_SECONDS
     output.mkdir()
     profile = output / "profile"
     profile.mkdir()
@@ -169,7 +172,7 @@ def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, 
     purelib = Path(runtime["purelib"]).relative_to(Path(runtime["prefix"]))
     # Code tasks expose the submission only to the separate application jail.
     # Other modes retain a read-only data workspace for normal Path-based checks.
-    if mode == "serving-rpc-v1":
+    if mode in ORACLE_APIS:
         mounts["/submission"] = workspace
     elif mode == "data-only":
         mounts["/workspace"] = workspace
@@ -187,7 +190,7 @@ def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, 
         with log_path.open("w") as log:
             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
                                     timeout=GROUP_TIMEOUT_SECONDS + (TRUSTED_OVERHEAD_SECONDS
-                                                                  if mode == "serving-rpc-v1" else 0))
+                                                                  if mode in ORACLE_APIS else 0))
         scores[group] = verifier_score(group, verifier, report, result.returncode, log_path)
     return scores
 
@@ -391,7 +394,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="harness-lab eval", description=__doc__)
     parser.add_argument("--harness", choices=("codex",), required=True,
                         help="Harness to run")
-    parser.add_argument("--task", help="Benchmark name or task directory")
+    parser.add_argument("--task", help="Work to evaluate with --perspective, or a single benchmark name or directory")
+    parser.add_argument("--perspective", help="Select a curated suite in combination with --task")
     changes = parser.add_mutually_exclusive_group(required=True)
     changes.add_argument("--change", nargs=2, metavar=("TYPE", "PATH"),
                          help="Add a skill directory or replace the project instructions file")
@@ -424,7 +428,17 @@ def main(argv=None):
         endpoint = os.environ.get("HARNESS_LAB_INFERENCE_URL")
         if endpoint and change_type == "instructions":
             raise ValueError("Instruction replacement uses the native Codex runner. Unset HARNESS_LAB_INFERENCE_URL.")
-        task = task_source(args.task or ("serving" if endpoint else "release-verification"))
+        suite = None
+        if args.perspective is not None or args.task in {name for name, _ in SUITES}:
+            suite = (args.task, args.perspective)
+            if suite not in SUITES:
+                available = ", ".join(f"--task {name} --perspective {view}" for name, view in SUITES)
+                raise ValueError(f"Select a supported task and perspective. Available: {available}")
+            if endpoint:
+                raise ValueError("Suites use the native Codex runner. Unset HARNESS_LAB_INFERENCE_URL.")
+            tasks = [task_source(name) for name in SUITES[suite]]
+        else:
+            tasks = [task_source(args.task or ("serving" if endpoint else "release-verification"))]
         python = args.grader_python.expanduser().absolute()
         runtime = grader_runtime(python)
         binary = shutil.which("codex")
@@ -445,7 +459,8 @@ def main(argv=None):
             if output is None:
                 timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
                 output = Path.cwd() / f"harness-lab-report-{timestamp}.md"
-            return run(task, settings, source, binary, python, runtime, output, change_type=change_type)
+            return run(tasks, settings, source, binary, python, runtime, output, change_type=change_type, suite=suite)
+        task = tasks[0]
         parsed = urlsplit(endpoint)
         if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username
                 or parsed.password or parsed.query or parsed.fragment):

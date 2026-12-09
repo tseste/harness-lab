@@ -16,7 +16,7 @@ import tempfile
 import time
 
 from .evaluation import (GROUPS, compare_results, comparison_table, copy_input, fingerprint,
-                         grade, inventory, score_trial, verifier_score)
+                         grade, inventory, rate, score_trial, verifier_score)
 from .execution import read_usage
 from .grading import GROUP_TIMEOUT_SECONDS
 
@@ -199,11 +199,11 @@ def grade_native(workspace, verifier, output, python, runtime, *, mode):
     return scores
 
 
-def observation_report(baseline, candidate):
+def observation_report(baseline, candidate, heading):
     lines = []
     categories = baseline[0]["observed"]
     for label, rows in (("Baseline", baseline), ("Candidate", candidate)):
-        lines += [f"### {label}", ""]
+        lines += [f"{heading} {label}", ""]
         for key in categories:
             by_value = {}
             for row in rows:
@@ -212,7 +212,7 @@ def observation_report(baseline, candidate):
                 shown = ", ".join(values) if values else ("Unavailable" if values is None else "None reported")
                 lines.append(f"- **{key}** ({', '.join(trials)}) — {shown}")
         lines.append("")
-    lines += ["### Differences by trial pair", ""]
+    lines += [f"{heading} Differences by trial pair", ""]
     comparable = False
     for before, after in zip(baseline, candidate):
         for key in categories:
@@ -230,8 +230,8 @@ def observation_report(baseline, candidate):
     return "\n".join(lines)
 
 
-def write_report(destination, task, settings, change, baseline, candidate):
-    before, after, matched, decision = compare_results(baseline, candidate)
+def problem_results(baseline, candidate, comparison, heading):
+    before, after, matched, _ = comparison
     metrics, _ = comparison_table(before, after, matched)
     attempts = ["| Arm | Attempt | Result | New behavior | Preservation | Agent time | Tokens |",
                 "| --- | --- | --- | ---: | ---: | ---: | ---: |"]
@@ -245,15 +245,69 @@ def write_report(destination, task, settings, change, baseline, candidate):
             attempts.append(f"| {label} | {row['trial']} | {row['status']} | {' | '.join(checks)} | {elapsed} | {tokens} |")
             if row.get("error"):
                 errors.append(f"- {label} {row['trial']} — {row['error']}")
-    model = settings["model"]
-    context = [f"- Task `{task['name']}` (SHA-256 `{fingerprint(task['inputs'])}`)",
-               f"- Codex `{settings['agent_version']}` with model `{model}`",
+    return "\n".join([f"{heading} Results", "", *metrics, "",
+                      f"{heading} Attempts", "", *attempts, "",
+                      *([*errors, ""] if errors else []),
+                      f"{heading} Observed configuration", "",
+                      "Codex startup diagnostics expose prompt skills and discoveries from its skill registry.", "",
+                      observation_report(baseline, candidate, heading + "#")])
+
+
+def suite_decision(comparisons):
+    keys = ("completion", *GROUPS)
+    if any(not matched or any(rate(arm[key]) is None for arm in (before, after) for key in keys)
+           for _, (before, after, matched, _) in comparisons):
+        return "No suite decision. Every problem needs comparable correctness results."
+    regressed = []
+    improved = []
+    for name, (before, after, _, _) in comparisons:
+        if any(rate(after[key]) < rate(before[key]) for key in keys):
+            regressed.append(name)
+        if any(rate(after[key]) > rate(before[key]) for key in keys):
+            improved.append(name)
+    if regressed:
+        return "Keep the baseline. Correctness regressed on " + ", ".join(regressed) + "."
+    if improved:
+        return "Candidate improved correctness on " + ", ".join(improved) + ". Review the results before adoption."
+    if all(rate(after["completion"]) == 1 for _, (_, after, _, _) in comparisons):
+        return "Both setups completed every attempt. Review the measured efficiency tradeoffs before adoption."
+    return "Correctness tied below full completion. Review the incomplete problems before adoption."
+
+
+def write_report(destination, settings, change, results, *, suite):
+    context = [f"- Codex `{settings['agent_version']}` with model `{settings['model']}`",
                f"- Reasoning effort `{settings['reasoning_effort']}` and timeout `{settings['timeout_seconds']} s`"]
+    comparisons = [(task["name"], compare_results(rows["baseline"], rows["candidate"])) for task, rows in results]
+    notes = ("Token totals use counts reported by Codex. Timeouts count as incomplete. "
+             "Comparative metrics require matching trial coverage.")
+    if suite is None:
+        (task, rows), = results
+        comparison = comparisons[0][1]
+        decision = comparison[3]
+        context.insert(0, f"- Task `{task['name']}` (SHA-256 `{fingerprint(task['inputs'])}`)")
+        sections = [problem_results(rows["baseline"], rows["candidate"], comparison, "##"), notes]
+    else:
+        work, perspective = suite
+        context.insert(0, f"- Task `{work}` · Perspective `{perspective}` · "
+                          f"{len(results)} problems, {settings['repeats']} repeats per arm per problem")
+        baseline = [row for _, rows in results for row in rows["baseline"]]
+        candidate = [row for _, rows in results for row in rows["candidate"]]
+        before, after, _, _ = compare_results(baseline, candidate)
+        metrics, _ = comparison_table(before, after, all(comparison[2] for _, comparison in comparisons))
+        decision = suite_decision(comparisons)
+        sections = ["## Suite results", "\n".join(metrics),
+                    f"Check counts and median usage are pooled across all problems. {notes}"]
+        for (task, rows), (_, comparison) in zip(results, comparisons):
+            provenance = task["provenance"]
+            problem = [f"## {task['name']}", "", f"Task inputs SHA-256 `{fingerprint(task['inputs'])}`."]
+            if provenance:
+                url = f"{provenance['repository']}/tree/{provenance['revision']}/{provenance['upstream_path']}"
+                problem[-1] += f" [Pinned upstream problem]({url})"
+            sections += ["\n".join(problem), comparison[3],
+                         problem_results(rows["baseline"], rows["candidate"], comparison, "###")]
     template = Template(Path(__file__).with_name("report-template.md").read_text(encoding="utf-8"))
     destination.write_text(template.substitute(context="\n".join(context), change=change, decision=decision,
-                                               metrics="\n".join(metrics),
-                                               attempts="\n".join(attempts + (["", *errors] if errors else [])),
-                                               observations=observation_report(baseline, candidate)), encoding="utf-8")
+                                               results="\n\n".join(sections)), encoding="utf-8")
     return decision
 
 
@@ -292,13 +346,12 @@ def prepare_instructions(source, assets, binary, destination):
     return commands, inputs, "\n".join(lines)
 
 
-def run(task, settings, source, binary, python, runtime, destination, *, change_type):
-    if task["grading"]["mode"] != "data-only" and not shutil.which("bwrap"):
+def run(tasks, settings, source, binary, python, runtime, destination, *, change_type, suite=None):
+    if any(task["grading"]["mode"] != "data-only" for task in tasks) and not shutil.which("bwrap"):
         raise ValueError("This task's code verifier requires Linux bubblewrap. Use release-verification for data-only grading.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     overrides = ["-c", "model=" + json.dumps(settings["model"]),
                  "-c", "model_reasoning_effort=" + json.dumps(settings["reasoning_effort"])]
-    rows = {"baseline": [], "candidate": []}
     with tempfile.TemporaryDirectory(prefix="harness-lab-inputs-") as assets, \
             tempfile.TemporaryDirectory(prefix=".harness-lab-eval-", dir=Path.cwd()) as trials:
         assets, trials = Path(assets), Path(trials)
@@ -310,35 +363,43 @@ def run(task, settings, source, binary, python, runtime, destination, *, change_
             frozen_skill = assets / "skill" / source.name
             copy_input(source, frozen_skill)
             change = f"Candidate adds skill `{source.name}` (SHA-256 `{fingerprint(inventory(frozen_skill))}`)."
-        frozen_task = {**task, "workspace": assets / "workspace", "verifier": assets / "verifier"}
-        for key in ("workspace", "verifier"):
-            if copy_input(task[key], frozen_task[key]) != task["inputs"][key]:
-                raise ValueError(f"Task {key} changed while preparing the comparison")
-        task = frozen_task
-        for repeat in range(1, settings["repeats"] + 1):
-            order = ("baseline", "candidate") if repeat % 2 else ("candidate", "baseline")
-            for arm in order:
-                name = f"trial-{repeat:03d}"
-                workspace = trials / f"{arm}-{name}"
-                copy_input(task["workspace"], workspace)
-                if arm == "candidate" and change_type == "skill":
-                    target = workspace / ".agents" / "skills" / source.name
-                    if target.exists():
-                        raise ValueError(f"Candidate skill already exists in the task workspace: {source.name}")
-                    copy_input(frozen_skill, target)
-                print(f"{arm}: trial {repeat}/{settings['repeats']}", flush=True)
-                observed = observe(commands[arm], workspace, overrides, selected_instructions.get(arm))
-                started = time.monotonic()
-                try:
-                    row = execute(commands[arm], workspace, task["prompt"], overrides, settings["timeout_seconds"],
-                                  assets / f"{arm}-{name}.jsonl")
-                except (OSError, ValueError, subprocess.SubprocessError) as error:
-                    row = {"status": "error", "error": str(error)}
-                row["observed"] = observed
-                rows[arm].append(score_trial(row, task, name, started, workspace, assets / f"{arm}-{name}",
-                                             python, runtime, grade_native))
-        decision = write_report(destination, task, settings, change, rows["baseline"], rows["candidate"])
+        frozen_tasks = []
+        for index, task in enumerate(tasks):
+            task_assets = assets / f"problem-{index}"
+            frozen_task = {**task, "workspace": task_assets / "workspace", "verifier": task_assets / "verifier"}
+            for key in ("workspace", "verifier"):
+                if copy_input(task[key], frozen_task[key]) != task["inputs"][key]:
+                    raise ValueError(f"{task['name']} {key} changed while preparing the comparison")
+            frozen_tasks.append((frozen_task, task_assets))
+        results = []
+        repeats = settings["repeats"]
+        for index, (task, task_assets) in enumerate(frozen_tasks):
+            rows = {"baseline": [], "candidate": []}
+            for repeat in range(1, repeats + 1):
+                order = ("baseline", "candidate") if (index * repeats + repeat) % 2 else ("candidate", "baseline")
+                for arm in order:
+                    name = f"trial-{repeat:03d}"
+                    workspace = trials / f"problem-{index}-{arm}-{name}"
+                    copy_input(task["workspace"], workspace)
+                    if arm == "candidate" and change_type == "skill":
+                        target = workspace / ".agents" / "skills" / source.name
+                        if target.exists():
+                            raise ValueError(f"Candidate skill already exists in the task workspace: {source.name}")
+                        copy_input(frozen_skill, target)
+                    print(f"{task['name']} · {arm}: trial {repeat}/{repeats}", flush=True)
+                    observed = observe(commands[arm], workspace, overrides, selected_instructions.get(arm))
+                    started = time.monotonic()
+                    try:
+                        row = execute(commands[arm], workspace, task["prompt"], overrides, settings["timeout_seconds"],
+                                      task_assets / f"{arm}-{name}.jsonl")
+                    except (OSError, ValueError, subprocess.SubprocessError) as error:
+                        row = {"status": "error", "error": str(error)}
+                    row["observed"] = observed
+                    rows[arm].append(score_trial(row, task, name, started, workspace, task_assets / f"{arm}-{name}",
+                                                 python, runtime, grade_native))
+            results.append((task, rows))
+        decision = write_report(destination, settings, change, results, suite=suite)
     print(f"Report: {destination}", flush=True)
     print(decision, flush=True)
     return 2 if any(row["status"] not in {"passed", "failed", "timeout"}
-                    for arm in rows.values() for row in arm) else 0
+                    for _, rows in results for arm in rows.values() for row in arm) else 0
