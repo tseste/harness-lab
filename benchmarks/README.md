@@ -29,7 +29,7 @@ These problems ship with the CLI. API pagination and the three Oracle cases exec
 
 ### Native Codex
 
-Sign in with `codex login` and run the comparison from the project you want to measure.
+Sign in with `codex login` and run the comparison from the project you want to measure. Suites use native Codex. If you have configured the isolated endpoint runner, unset `HARNESS_LAB_INFERENCE_URL` first.
 
 ```sh
 harness-lab eval --harness codex --task implement --perspective ml \
@@ -39,7 +39,7 @@ harness-lab eval --harness codex --task implement --perspective ml \
 
 The runner starts fresh Codex sessions in temporary task directories under your project. Codex loads your usual profile, project instructions, and permissions. The runner adds the skill only in candidate directories and alternates the order of baseline and candidate attempts. Use `--agent-version` to require an exact CLI version.
 
-`--repeats` applies to each problem in each arm. The example runs 18 attempts and produces one report.
+`--repeats` applies to each problem in each arm. The example runs 18 attempts and produces one report. A correctness regression on any problem leads to a recommendation to keep the baseline when every problem has comparable results.
 
 Use `--change instructions ./candidate.md` to test a complete replacement for the Git project root’s `AGENTS.md`. On Linux, bubblewrap presents a snapshot of the original file to baseline sessions and the replacement file to candidate sessions at the same path. The report includes the unified diff and the observed instruction text match. `--skill DIR` remains a shortcut for `--change skill DIR`.
 
@@ -49,7 +49,7 @@ For Claude Code, OpenCode, and Hermes, use the [manual subscription walkthrough]
 
 ### Isolated Codex endpoint runner
 
-Set `HARNESS_LAB_INFERENCE_URL` to select this backend. It uses the Codex CLI on Linux, bubblewrap, and a Responses-compatible endpoint.
+Set `HARNESS_LAB_INFERENCE_URL` to compare a single problem through this backend. It uses the Codex CLI on Linux, bubblewrap, and a Responses-compatible endpoint.
 
 From a checkout, prefix CLI commands with `uv run --extra eval`.
 
@@ -105,20 +105,20 @@ Tasks can add `grading.json` to select a grading mode. The selection is recorded
 | `mode` | Contract |
 | --- | --- |
 | `pytest` (default when absent) | The trusted verifier can import submitted modules and write to the workspace, preserving compatibility with existing Python tasks. Imported submissions share pytest's interpreter and can affect assertions or reports. Use this mode when that code is trusted. It does not isolate hostile code from scoring. Trusted verifier support files and parametrized tests remain supported. |
-| `data-only` | For trusted verifiers that only read artifacts, as in release verification. The workspace is read-only and is absent from Python's import path. The verifier must not explicitly load or execute workspace code. |
+| `data-only` | For trusted verifiers that read artifacts, as in release verification. The workspace is absent from Python's import path. The verifier must avoid loading or executing workspace code. |
 | `serving-rpc-v1`, `feature-parity-rpc-v1`, `monitoring-rpc-v1` | Adapters for the shipped Oracle problems' public APIs. The tests exchange JSON and artifacts with submitted code running in a separate application sandbox. |
 
 For example, the release-verification task declares `{"mode": "data-only"}`. New code tasks can use their own application adapter to separate submitted code from score generation. To ship a curated suite, register its task and perspective and list the problems it runs. [Suite registry](../src/harness_lab/evaluation.py)
 
 ## Extend to another harness
 
-The intended design is one shared runner with a native adapter per harness. The harness owns sign-in, model selection, and inference. Harness Lab owns trial preparation, isolation, grading, and reporting. The target CLI keeps the same arguments across harnesses. For example, `harness-lab eval --harness claude-code --task serving --skill ./candidate --repeats 3` describes the intended workflow once that adapter exists.
+The intended design is one shared runner with a native adapter per harness. The harness owns sign-in, model selection, and inference. Harness Lab owns trial preparation, grading, and reporting. Native comparisons use the existing user and project configuration as the baseline.
 
-Today the parser and preflight in [`evaluation.py`](../src/harness_lab/evaluation.py) select the Codex backend directly. The trial call in [`execution.py`](../src/harness_lab/execution.py) is the starting point for extracting an adapter boundary. Keep task loading and grading shared when adding a backend.
+The parser and preflight select the Codex backend, and the native runner handles Codex execution and configuration observations. Keep task loading, suite selection, and grading shared when adding a harness. [CLI and grading](../src/harness_lab/evaluation.py) · [Native runner](../src/harness_lab/native.py)
 
 1. Use the harness's supported CLI and native sign-in. Resolve and record its version and model before the run. Keep provider-specific configuration in the adapter.
-2. Accept a prepared workspace, prompt, fresh profile, output directory, and timeout. Keep login credentials separate from the agent's tool-visible files. Load only the declared trial configuration and keep verifiers outside the solving environment.
-3. Return completion, timeout, or execution failure, along with wall time and usage when exposed. Save the native trace and keep unavailable metrics empty. Let the shared grader decide correctness from the workspace.
-4. Verify that both arms differ only by the candidate, that personal skills and configuration stay out, and that failures and timeouts are reported. Start with a controlled test, then run a native sign-in trial to verify that the adapter works end to end. [Tests](../tests/)
+2. Accept a prepared workspace, prompt, and timeout. Start a fresh session with the existing harness profile and project context. Keep verifier inputs outside the trial workspace.
+3. Return completion, timeout, or execution failure, along with wall time, token use, and configuration observations when exposed. Let the shared grader decide correctness from the workspace.
+4. Verify that the declared change is applied only to the candidate arm and that configuration observations, failures, and timeouts reach the report. Start with a controlled test, then run a native sign-in trial. [Tests](../tests/)
 
 Setup definitions already exist for Codex, Claude Code, OpenCode, and Hermes. To change the files `harness-lab setup` installs, edit the relevant manifest and regenerate the pins. [Setup guide](../setups/README.md)

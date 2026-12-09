@@ -117,4 +117,4 @@ This data-only fixture has two F2P checks for the verdict and three P2P checks f
 
 Compare successful attempts out of three, F2P/P2P totals, median elapsed time, and reported token totals with their coverage counts. Record unavailable usage or cost as `N/A`. Review the traces for evidence that the candidate was used. Keep prepared inputs and returned outputs with the results so you can review the pilot later.
 
-For automated Codex comparisons through a Responses-compatible endpoint, see the [`harness-lab eval` guide](README.md).
+For automated comparisons using your Codex subscription and current setup, see the [native Codex guide](README.md#native-codex).
