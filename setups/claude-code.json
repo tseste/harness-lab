@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "harness": "claude-code",
-  "instructions": "CLAUDE.md",
+  "instructions": ".claude/rules/harness-lab.md",
   "skill_directory": ".claude/skills",
   "requires_git_root": false,
   "files": [
@@ -24,6 +24,22 @@
       "source": "setups/claude-code/staff-security-reviewer.md",
       "target": ".claude/agents/staff-security-reviewer.md",
       "sha256": "a84cf7c6bb6617014775b2277e8bafe9882b96f47344ff864f4a6ad9353f3c95"
+    },
+    {
+      "source": "setups/JUDGMENT.md",
+      "sha256": "586ebddf927f9ce464baa9ba927feac03e2f8095b33028c553f25651a8b21e7d",
+      "target": ".claude/harness-lab/JUDGMENT.md"
+    },
+    {
+      "source": "setups/ROUTING.md",
+      "sha256": "3ce32aa387f7659ac50c733fd16af411c0dca7a920185e924320984de22396aa",
+      "target": ".claude/harness-lab/ROUTING.md"
+    },
+    {
+      "source": "setups/production-ml-working-agreement.md",
+      "sha256": "8ed469b3649e3393c004da4b6534ff68c95a5155f25f10a740ecd76c0f695af2",
+      "target": ".claude/harness-lab/production-ml-working-agreement.md"
     }
-  ]
+  ],
+  "setup_directory": ".claude/harness-lab"
 }

@@ -358,7 +358,7 @@ def read_usage(events: Path) -> dict:
 
 
 def execute_trial(*, workspace: Path, prompt: str, profile: Path,
-                  output: Path, settings: dict) -> dict:
+                  output: Path, settings: dict, developer_instructions: str | None = None) -> dict:
     """Execute a real trial. The caller creates workspace/profile and grades later.
 
     HARNESS_LAB_INFERENCE_URL is the provider's Responses API base URL.
@@ -403,6 +403,8 @@ def execute_trial(*, workspace: Path, prompt: str, profile: Path,
              '-m', settings['model'], '-o', '/home/agent/agent-output.md', '-']
     if settings.get('reasoning_effort'):
         codex += ['-c', 'model_reasoning_effort=' + json.dumps(settings['reasoning_effort'])]
+    if developer_instructions is not None:
+        codex += ['-c', 'developer_instructions=' + json.dumps(developer_instructions, ensure_ascii=False)]
     events = output / 'events.jsonl'
     started = time.monotonic()
     status = 'error'

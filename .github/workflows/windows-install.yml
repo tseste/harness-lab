@@ -14,6 +14,7 @@ on:
       - uv.lock
       - .gitattributes
       - tests/test_setup.py
+      - tests/test_lifecycle.py
       - .github/workflows/windows-install.yml
   workflow_dispatch:
 
@@ -79,9 +80,10 @@ jobs:
             }
             & $launcher setup $harness --project $project
             if ($LASTEXITCODE -ne 0) { throw "$harness setup failed" }
-            $statePath = Join-Path $project '.harness-lab/setup.json'
-            $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
-            $record = $state.harnesses.$harness
+            $scope = if ($harness -eq 'claude-code') { '.claude' } else { ".$harness" }
+            $statePath = Join-Path $project "$scope/harness-lab/setup.json"
+            $record = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+            if ($record.harness -cne $harness) { throw "$harness receipt has a different owner" }
             if ($record.manifest_sha256 -cne $manifestHash -or $record.release -cne $manifest.release) {
               throw "$harness setup recorded a different manifest"
             }
@@ -91,9 +93,21 @@ jobs:
               if ($actualHash -cne $file.Value) { throw "$harness asset hash mismatch: $($file.Name)" }
             }
             $actual = [IO.File]::ReadAllBytes($guidance)
-            if ($actual.Length -lt $original.Length) { throw "$harness truncated existing guidance" }
+            if ($actual.Length -ne $original.Length) { throw "$harness changed existing guidance length" }
             for ($i = 0; $i -lt $original.Length; $i++) {
               if ($actual[$i] -ne $original[$i]) { throw "$harness changed existing CRLF bytes" }
+            }
+            & $launcher uninstall $harness --project $project
+            if ($LASTEXITCODE -ne 0) { throw "$harness uninstall failed" }
+            foreach ($file in $record.files.PSObject.Properties) {
+              if (Test-Path -LiteralPath (Join-Path $project $file.Name)) {
+                throw "$harness uninstall left $($file.Name)"
+              }
+            }
+            if (Test-Path -LiteralPath $statePath) { throw "$harness uninstall left its receipt" }
+            $actual = [Convert]::ToBase64String([IO.File]::ReadAllBytes($guidance))
+            if ($actual -cne [Convert]::ToBase64String($original)) {
+              throw "$harness uninstall changed project guidance"
             }
           }
 
@@ -103,6 +117,10 @@ jobs:
           $python = Join-Path $env:HARNESS_LAB_PREFIX 'lib/harness-lab/tools/harness-lab/Scripts/python.exe'
           & $python -I -m unittest discover -s tests -p test_setup.py -v 2>&1 | Tee-Object -Variable testOutput
           $testExit = $LASTEXITCODE
+          if ($testExit -eq 0) {
+            & $python -I -m unittest discover -s tests -p test_lifecycle.py -v 2>&1 | Tee-Object -Variable testOutput
+            $testExit = $LASTEXITCODE
+          }
           if ($testExit -ne 0) {
             $message = ($testOutput | ForEach-Object { $_.ToString() }) -join "`n"
             $traceback = [regex]::Match($message, '(?s)(?:ERROR:|FAIL:|Traceback \(most recent call last\):).*')

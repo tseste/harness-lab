@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "harness": "opencode",
-  "instructions": "AGENTS.md",
+  "instructions": ".opencode/opencode.json",
   "skill_directory": ".opencode/skills",
   "requires_git_root": false,
   "files": [
@@ -24,6 +24,22 @@
       "source": "setups/opencode/staff-security-reviewer.md",
       "target": ".opencode/agents/staff-security-reviewer.md",
       "sha256": "1f6736f5f0b6955a6cac65a0781f9fcc8b31b5f235a5fc06e3834fc875a95fb7"
+    },
+    {
+      "source": "setups/JUDGMENT.md",
+      "sha256": "586ebddf927f9ce464baa9ba927feac03e2f8095b33028c553f25651a8b21e7d",
+      "target": ".opencode/harness-lab/JUDGMENT.md"
+    },
+    {
+      "source": "setups/ROUTING.md",
+      "sha256": "3ce32aa387f7659ac50c733fd16af411c0dca7a920185e924320984de22396aa",
+      "target": ".opencode/harness-lab/ROUTING.md"
+    },
+    {
+      "source": "setups/production-ml-working-agreement.md",
+      "sha256": "8ed469b3649e3393c004da4b6534ff68c95a5155f25f10a740ecd76c0f695af2",
+      "target": ".opencode/harness-lab/production-ml-working-agreement.md"
     }
-  ]
+  ],
+  "setup_directory": ".opencode/harness-lab"
 }

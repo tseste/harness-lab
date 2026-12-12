@@ -89,8 +89,11 @@ class EvaluationTests(unittest.TestCase):
                 (path / "SKILL.md").write_text(f"---\nname: {name}\ndescription: test\n---\n{name}\n")
                 skills.append(path)
             observed = []
+            guidance = []
+
             def execute(**kwargs):
                 observed.append(sorted(p.parent.name for p in (kwargs["workspace"] / ".agents/skills").glob("*/SKILL.md")))
+                guidance.append(kwargs.get("developer_instructions"))
                 kwargs["output"].mkdir()
                 (kwargs["output"] / "events.jsonl").write_text('{"fixture":true}\n')
                 return {"status": "completed", "input_tokens": 5, "output_tokens": 2,
@@ -105,6 +108,8 @@ class EvaluationTests(unittest.TestCase):
                 second_meta, _ = execute_arm(root / "second-arm", task, settings, skills[1], Path("unused"), {},
                                              inherited_setup=path / "setup", published_setup=loaded["published_setup"])
             self.assertEqual(observed, [["accepted"], ["accepted", "next"]])
+            self.assertEqual(guidance[0], guidance[1])
+            self.assertIn(".codex/harness-lab/JUDGMENT.md", guidance[0] or "")
             first_files = {entry["path"]: entry for entry in meta["setup"]["files"]}
             second_files = {entry["path"]: entry for entry in second_meta["setup"]["files"]}
             self.assertTrue(all(second_files[path] == entry for path, entry in first_files.items()))

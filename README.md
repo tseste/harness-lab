@@ -6,7 +6,7 @@ Harness Lab installs versioned project setups for Codex, Claude Code, OpenCode, 
 
 ## Features
 
-- **Keep shared guidance consistent.** `harness-lab setup` preserves existing project instructions and records the setup release and file hashes in `.harness-lab/setup.json`.
+- **Install versioned project guidance.** `harness-lab setup` adds the selected harness’s guidance and reviewers and records the release and file hashes in that harness’s `setup.json` receipt.
 - **Check for regressions.** Grade what the candidate is supposed to improve and what it needs to preserve. Native Codex trials report the observed user and project context. The isolated endpoint runner uses fresh profiles.
 - **Build on a measured setup.** Review correctness, wall time, and reported token use before adopting a change. The isolated endpoint runner can also compare against a compatible saved run.
 
@@ -74,6 +74,18 @@ The setup includes four advisory reviewers you can call when you need a focused 
 | `staff-security-reviewer` | Check changed trust boundaries, access controls, or sensitive data flows |
 | `ml-release-reviewer` | Assess release evidence, compatibility, and rollback for an ML change |
 | `production-investigator` | Compare incident hypotheses and choose the next check |
+
+Each harness installs and records its own guidance and reviewers. You can install multiple harnesses in one checkout and remove them independently.
+
+### Remove a setup
+
+Run `uninstall` from the configured project or pass `--project PATH`.
+
+```sh
+harness-lab uninstall codex
+```
+
+Uninstall uses the selected harness’s receipt to remove its unchanged installed files and guidance. It keeps existing files and reports files with local edits. For an older installation with the shared `.harness-lab/setup.json` receipt, follow the [legacy uninstall instructions](setups/README.md#previous-setups) before installing the current setup.
 
 ### Evaluate a setup change
 

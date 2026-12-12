@@ -30,13 +30,34 @@ The generator updates all four harness definitions and manifest hashes. Review t
 
 ## Harness definitions
 
-| Source directory | Installed destination | Skill behavior |
-|---|---|---|
-| [codex/](codex/) | `.codex/agents/` | Instructions name the assigned skills. The host controls inherited access. |
-| [claude-code/](claude-code/) | `.claude/agents/` | Frontmatter requests assigned skills and Read, Glob and Grep tools. |
-| [opencode/](opencode/) | `.opencode/agents/` | Ordered permissions allow assigned skill IDs and inspection tools. |
-| [hermes/](hermes/) | `.hermes/skills/` | Each reviewer is an advisory skill for a trusted Git checkout. |
+| Source directory | Installed reviewers | Native guidance entry | Guides and receipt |
+|---|---|---|---|
+| [codex/](codex/) | `.codex/agents/` | `.codex/config.toml` | `.codex/harness-lab/` |
+| [claude-code/](claude-code/) | `.claude/agents/` | `.claude/rules/harness-lab.md` | `.claude/harness-lab/` |
+| [opencode/](opencode/) | `.opencode/agents/` | `.opencode/opencode.json` | `.opencode/harness-lab/` |
+| [hermes/](hermes/) | `.hermes/skills/` | `.hermes/skills/harness-lab-project-guidance/SKILL.md` | `.hermes/harness-lab/` |
 
-For Hermes, apply setup at the Git checkout root, then run `hermes skills trust /path/to/project` once in your active Hermes profile. [Hermes project skills](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills#project-local-skills)
+In a trusted project, Codex applies the installed `developer_instructions` with higher priority than that setting in your profile or global configuration. If the project config already sets `developer_instructions`, setup stops before writing any files. [Codex project configuration](https://learn.chatgpt.com/docs/config-file/config-basic)
 
-[manifest.json](manifest.json) pins shared files and each harness manifest. Setup preserves existing project guidance and records installed hashes in `.harness-lab/setup.json`. Install the harness separately. Hosts control actual skill and tool access. In a fresh session, verify the named role and its available skills before relying on them. Reviewers inspect evidence and return recommendations. The lead retains integration and release decisions.
+Claude Code loads the project rule alongside other project instructions. Its reviewer frontmatter requests the assigned skills and Read, Glob, and Grep tools. [Claude Code project rules](https://code.claude.com/docs/en/memory#project-rules)
+
+OpenCode loads the guide paths from its `instructions` array alongside discovered project instructions. Its reviewer permissions allow the assigned skill IDs and inspection tools. [OpenCode instructions](https://opencode.ai/docs/instructions#configuration)
+
+For Hermes, apply setup at the Git checkout root, then run `hermes skills trust /path/to/project` once in your active Hermes profile. Ask Hermes to use the `harness-lab-project-guidance` skill when you need the guides. Hermes continues to discover the project’s existing context files as usual. Each reviewer is an advisory skill. [Hermes project skills](https://hermesagent.com/docs/user-guide/features/skills#project-local-skills), [Hermes context files](https://hermesagent.com/docs/user-guide/features/context-files)
+
+[manifest.json](manifest.json) pins the guide sources and each harness manifest. Setup writes a separate `setup.json` receipt alongside the installed guides and leaves root `AGENTS.md` and `CLAUDE.md` untouched. Each harness controls skill and tool access. In a fresh session, verify the named role and its available skills before relying on them. The lead retains integration and release decisions.
+
+When a new setup changes pinned file paths or hashes, use the matching published setup to uninstall the current setup, then install the new one.
+
+If edited startup guidance prevents a complete uninstall, the command keeps that guidance, its guides, and the receipt for retry. It exits with status 1. Restore or remove the managed part of the guidance and rerun the same uninstall command.
+
+## Previous setups
+
+The earlier release used a shared `.harness-lab/setup.json` receipt. The receipt recorded matching hashes for both newly installed and pre-existing files. Use `--legacy` when you authorize removal of the selected harness’s hash-matching files.
+
+```sh
+harness-lab uninstall codex --legacy --project /path/to/project
+harness-lab setup codex --project /path/to/project
+```
+
+Legacy uninstall keeps files claimed by another harness in the shared receipt and reports edited files it retains.

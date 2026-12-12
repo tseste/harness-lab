@@ -1,21 +1,23 @@
-"""Apply the same pinned, project-local setup in user projects and eval trials."""
+"""Apply and remove pinned, project-local harness setup."""
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import ntpath
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import re
 import stat
 import tempfile
+from typing import NamedTuple
 
 from . import __version__
+from .setup_layout import GUIDE_NAMES, HARNESSES, PROJECT_LAYOUT, guide_directory
 
-HARNESSES = ("codex", "claude-code", "opencode", "hermes")
-STATE = ".harness-lab/setup.json"
-BEGIN = b"<!-- harness-lab:begin -->"
-END = b"<!-- harness-lab:end -->"
+_ROLE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_DIGEST = re.compile(r"[a-f0-9]{64}")
 
 
 def sha256(content: bytes) -> str:
@@ -29,7 +31,7 @@ def published_root() -> Path:
     bundled = Path(__file__).resolve().parent / "data/published"
     if (bundled / "setups/manifest.json").is_file():
         return bundled
-    raise ValueError("Published setup assets are missing; reinstall harness-lab.")
+    raise ValueError("Published setup assets are missing. Reinstall harness-lab.")
 
 
 def _reserved_windows_name(value: str) -> bool:
@@ -39,8 +41,11 @@ def _reserved_windows_name(value: str) -> bool:
 
 
 def _relative(value: str) -> Path:
+    if not isinstance(value, str):
+        raise ValueError(f"Expected a safe relative manifest path: {value!r}")
     path = PurePosixPath(value)
-    if not value or path.is_absolute() or ".." in path.parts or "\\" in value:
+    if (not path.parts or path.as_posix() != value or path.is_absolute()
+            or ".." in path.parts or "\\" in value or "\0" in value):
         raise ValueError(f"Expected a safe relative manifest path: {value!r}")
     destination = Path(*path.parts)
     if isinstance(destination, PureWindowsPath) and (
@@ -54,25 +59,37 @@ def _relative(value: str) -> Path:
     return destination
 
 
-def _read_json(path: Path) -> dict:
-    value = json.loads(path.read_bytes())
-    if not isinstance(value, dict) or value.get("schema_version") != 1:
+def _decode_json(content: bytes, path: Path) -> dict:
+    value = json.loads(content)
+    if (not isinstance(value, dict) or type(value.get("schema_version")) is not int
+            or value["schema_version"] != 1):
         raise ValueError(f"Unsupported manifest or state schema: {path}")
     return value
+
+
+def _read_json(path: Path) -> dict:
+    return _decode_json(path.read_bytes(), path)
 
 
 def load_manifest(manifest_path: Path | None = None) -> dict:
     """Read the default manifest without modifying a project."""
     path = Path(manifest_path) if manifest_path else published_root() / "setups/manifest.json"
-    manifest = _read_json(path)
-    if set(manifest.get("harnesses", {})) != set(HARNESSES):
+    return _manifest(path.read_bytes(), path)
+
+
+def _manifest(content: bytes, path: Path) -> dict:
+    manifest = _decode_json(content, path)
+    harnesses = manifest.get("harnesses")
+    if not isinstance(harnesses, dict) or set(harnesses) != set(HARNESSES):
         raise ValueError("The published manifest must define every supported harness.")
     return manifest
 
 
 def _checked_content(root: Path, entry: dict, key: str = "source") -> bytes:
+    if not isinstance(entry, dict):
+        raise ValueError(f"Invalid published asset in {root}")
     path = root / _relative(entry[key])
-    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+    if _linked_path(path) or not path.resolve().is_relative_to(root.resolve()):
         raise ValueError(f"Published asset escapes its bundle: {path}")
     content = path.read_bytes()
     if sha256(content) != entry["sha256"]:
@@ -91,7 +108,7 @@ def _linked_path(path: Path) -> bool:
             bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
 
 
-def _checkout_text_variant(relative: str, current: bytes, desired: bytes, previous: set) -> bool:
+def _checkout_text_variant(relative: str, current: bytes, desired: bytes | None, previous: set[str]) -> bool:
     # Git autocrlf can rewrite these published text assets after installation.
     # Other file types and binary content still require an exact hash match.
     if PurePosixPath(relative).suffix.lower() not in {".md", ".toml"} or b"\0" in current:
@@ -105,41 +122,27 @@ def _checkout_text_variant(relative: str, current: bytes, desired: bytes, previo
 
 
 def _safe_destination(project: Path, relative: str) -> Path:
-    path = project / _relative(relative)
-    for candidate in (path, *path.parents):
-        if candidate == project:
-            break
-        if _linked_path(candidate):
-            raise ValueError(f"Refusing a linked setup path: {candidate}")
-        if candidate.exists() and candidate != path and not candidate.is_dir():
-            raise ValueError(f"Setup parent is not a directory: {candidate}")
+    parts = _relative(relative).parts
+    path = project
+    for part in parts[:-1]:
+        path = path / part
+        if _linked_path(path):
+            raise ValueError(f"Refusing a linked setup path: {path}")
+        if path.exists() and not path.is_dir():
+            raise ValueError(f"Setup parent is not a directory: {path}")
+    path = path / parts[-1]
+    if _linked_path(path):
+        raise ValueError(f"Refusing a linked setup path: {path}")
     if path.exists() and not path.is_file():
         raise ValueError(f"Setup destination is not a file: {path}")
     return path
 
 
-def _hermes_context(project: Path, fallback: str) -> str:
-    names = [".hermes.md", "HERMES.md", "AGENTS.override.md", "AGENTS.md", "agents.md", "CLAUDE.md", ".cursorrules"]
-    for name in names:
-        path = project / name
-        if _linked_path(path) or (path.is_file() and path.read_bytes().strip()):
-            return name
-    if any((project / ".cursor/rules").glob("*.mdc")):
-        return ".cursorrules"
-    return fallback
-
-
-def _guidance(harness: str, context: str | None = None) -> bytes:
-    read = b"Read `.agent-setup/JUDGMENT.md` for engineering guidance."
-    include = b"@.agent-setup/JUDGMENT.md"
-    # Hermes also loads CLAUDE.md, but does not expand Claude's @ imports.
-    if context == "CLAUDE.md":
-        guidance = (include + b"\nWhen the import above is shown as literal text, read "
-                    b"`.agent-setup/JUDGMENT.md` for engineering guidance.")
-    else:
-        guidance = include if harness == "claude-code" else read
-    return (BEGIN + b"\n" + guidance + b"\nFor specialist routing, see `.agent-setup/ROUTING.md`. "
-            b"For production ML changes, use `.agent-setup/production-ml-working-agreement.md`.\n" + END + b"\n")
+def _read_optional(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
 
 
 def _atomic_write(path: Path, content: bytes) -> None:
@@ -156,101 +159,278 @@ def _atomic_write(path: Path, content: bytes) -> None:
             os.unlink(temporary)
 
 
-def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = None) -> dict:
-    """Apply pinned assets, preserving existing edits and returning setup provenance.
-
-    All conflicts are checked before writing. A prior installed file can be updated
-    only while its bytes still match the recorded hash. No home configuration or
-    credentials are read, copied, or written.
-    """
+def _project_root(project: Path, harness: str) -> Path:
     if harness not in HARNESSES:
         raise ValueError(f"Unknown harness: {harness}")
     project = Path(project).resolve(strict=True)
     if not project.is_dir():
         raise ValueError("Project must be an existing directory.")
+    return project
+
+
+def setup_receipt(harness: str) -> str:
+    return f"{guide_directory(harness)}/setup.json"
+
+
+def _allowed_target(target: str, harness: str, scope: str, guide_dir: str) -> bool:
+    _relative(target)
+    path = PurePosixPath(target)
+    if path.parent.as_posix() == guide_dir:
+        return path.name in GUIDE_NAMES
+    if harness == "hermes":
+        return (path.name == "SKILL.md" and path.parent.parent.as_posix() == f"{scope}/skills"
+                and _ROLE.fullmatch(path.parent.name) is not None)
+    suffix = ".toml" if harness == "codex" else ".md"
+    return (path.parent.as_posix() == f"{scope}/agents" and path.suffix == suffix
+            and _ROLE.fullmatch(path.stem) is not None)
+
+
+def _publication(harness: str, manifest_path: Path | None) -> tuple[Path, dict, dict, dict, str, str]:
     path = Path(manifest_path).resolve() if manifest_path else published_root() / "setups/manifest.json"
     root = path.parent.parent
-    manifest = load_manifest(path)
-    host_bytes = _checked_content(root, manifest["harnesses"][harness], "manifest")
-    host = json.loads(host_bytes)
-    if host.get("schema_version") != 1 or host.get("harness") != harness:
-        raise ValueError("Harness manifest does not match the requested harness.")
-    if host.get("requires_git_root") and not (project / ".git").exists():
-        raise ValueError("Hermes project skills require the Git checkout root; pass it to --project.")
+    manifest_bytes = path.read_bytes()
+    manifest = _manifest(manifest_bytes, path)
+    entry = manifest["harnesses"][harness]
+    host_bytes = _checked_content(root, entry, "manifest")
+    host = _decode_json(host_bytes, root / entry["manifest"])
+    scope, instructions, skill_directory = PROJECT_LAYOUT[harness]
+    guide_dir = guide_directory(harness)
+    if (host.get("harness") != harness or host.get("instructions") != instructions
+            or host.get("setup_directory") != guide_dir or host.get("skill_directory") != skill_directory):
+        raise ValueError("Harness manifest does not match the requested project layout.")
+    if not isinstance(host.get("files"), list):
+        raise ValueError("Harness manifest must list its published files.")
+    targets = {}
+    for asset in host["files"]:
+        if not isinstance(asset, dict):
+            raise ValueError("Invalid asset in the harness manifest.")
+        target = asset["target"]
+        if not _allowed_target(target, harness, scope, guide_dir) or target in targets:
+            raise ValueError(f"Duplicate or invalid setup destination: {target}")
+        digest = asset.get("sha256")
+        if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+            raise ValueError(f"Invalid published asset hash for {target}")
+        targets[target] = asset
+    required = {f"{guide_dir}/{name}" for name in GUIDE_NAMES}
+    if harness == "hermes":
+        required.add(instructions)
+    if not required <= targets.keys():
+        raise ValueError("Harness manifest is missing published project guidance.")
+    return root, manifest, host, targets, sha256(manifest_bytes), sha256(host_bytes)
 
-    state_path = _safe_destination(project, STATE)
-    state = _read_json(state_path) if state_path.exists() else {"schema_version": 1, "harnesses": {}}
-    previous_files = {}
-    for installation in state.get("harnesses", {}).values():
-        for target, digest in installation.get("files", {}).items():
-            previous_files.setdefault(target, set()).add(digest)
-    desired = {}
-    for entry in [*manifest["shared_files"], *host["files"]]:
-        target = entry["target"]
-        if target == STATE or target in desired:
-            raise ValueError(f"Duplicate or reserved setup destination: {target}")
-        _safe_destination(project, target)
-        desired[target] = _checked_content(root, entry)
-    conflicts = []
-    for target, content in desired.items():
-        destination = project / target
-        if destination.exists():
-            current = destination.read_bytes()
-            previous = previous_files.get(target, set())
-            if (current != content and sha256(current) not in previous and
-                    not _checkout_text_variant(target, current, content, previous)):
-                conflicts.append(target)
 
-    context = _hermes_context(project, host["instructions"]) if harness == "hermes" else host["instructions"]
-    entry_path = _safe_destination(project, context)
-    original = entry_path.read_bytes() if entry_path.exists() else b""
-    block = _guidance(harness, context)
-    if BEGIN in original or END in original:
-        normalized = original.replace(b"\r\n", b"\n")
-        updated = original
-        if original.count(BEGIN) != 1 or original.count(END) != 1:
-            conflicts.append(context + " (managed guidance differs)")
-        elif block not in normalized:
-            matched_installations = []
-            if context == "CLAUDE.md":
-                for prior in ("claude-code", "hermes"):
-                    candidate = _guidance(prior)
-                    if candidate not in normalized:
-                        continue
-                    digest = sha256(candidate)
-                    matched_installations = [
-                        item for item in state.get("harnesses", {}).values()
-                        if item.get("instructions") == context and item.get("guidance_sha256") == digest
-                    ]
-                    if matched_installations:
-                        break
-            if not matched_installations:
-                conflicts.append(context + " (managed guidance differs)")
-            else:
-                start = original.index(BEGIN)
-                end = original.index(END) + len(END)
-                newline = b"\r\n" if original[start:].startswith(BEGIN + b"\r\n") else b"\n"
-                updated = original[:start] + block.removesuffix(b"\n").replace(b"\n", newline) + original[end:]
-                for item in matched_installations:
-                    item["guidance_sha256"] = sha256(block)
+def _receipt(content: bytes, path: Path, host: dict, targets: dict) -> dict:
+    record = _decode_json(content, path)
+    if any(record.get(key) != host[key] for key in ("harness", "instructions", "skill_directory")):
+        raise ValueError(f"Setup receipt does not match the requested harness: {path}")
+    pins = {name: asset["sha256"] for name, asset in targets.items()}
+    if record.get("files") != pins:
+        raise ValueError(f"Setup receipt does not match the published file paths and hashes: {path}\n"
+                         f"Use the matching published release ({record.get('release')!r}) to uninstall "
+                         "this setup before installing a different release.")
+    owned = record.get("owned_files")
+    if (not isinstance(owned, list) or any(not isinstance(name, str) or name not in pins for name in owned)
+            or len(owned) != len(set(owned))):
+        raise ValueError(f"Setup receipt contains invalid ownership claims: {path}")
+    return record
+
+
+@contextmanager
+def _setup_lock(project: Path, receipt: str):
+    lock = _safe_destination(project, str(PurePosixPath(receipt).with_suffix(".lock")))
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise ValueError(f"Setup is locked at {lock}. If no setup command is running, remove the lock and retry.") from None
+    try:
+        os.close(descriptor)
+        yield
+    finally:
+        lock.unlink()
+
+
+def _change(path: Path, content: bytes | None) -> None:
+    if content is None:
+        path.unlink()
     else:
-        separator = b"" if not original or original.endswith(b"\n\n") else (b"\n" if original.endswith(b"\n") else b"\n\n")
-        updated = original + separator + block
-    if conflicts:
-        raise ValueError("Existing files differ; preserve or reconcile them before setup:\n" + "\n".join(conflicts))
+        _atomic_write(path, content)
 
-    provenance = {
-        "release": manifest["release"], "cli_version": __version__, "harness": harness,
-        "manifest_sha256": sha256(path.read_bytes()), "harness_manifest_sha256": sha256(host_bytes),
-        "instructions": context, "guidance_sha256": sha256(block),
+
+def _commit(project: Path, receipt: str, observed: dict[str, bytes | None],
+            changes: dict[str, bytes | None], *, restore_on_error: bool = False) -> None:
+    if not changes:
+        return
+    with _setup_lock(project, receipt):
+        for name, previous in observed.items():
+            if _read_optional(_safe_destination(project, name)) != previous:
+                raise ValueError(f"Setup changed during the operation. Retry after checking {name}.")
+        attempted = []
+        try:
+            for name, content in changes.items():
+                path = _safe_destination(project, name)
+                if _read_optional(path) != observed[name]:
+                    raise ValueError(f"Setup changed during the operation. Retry after checking {name}.")
+                attempted.append(name)
+                _change(path, content)
+        except (OSError, ValueError, KeyboardInterrupt) as error:
+            if restore_on_error:
+                failed = []
+                for name in reversed(attempted):
+                    # If a changed file could not be restored, retain its ownership receipt.
+                    if name == receipt and failed:
+                        break
+                    try:
+                        path = _safe_destination(project, name)
+                        current = _read_optional(path)
+                        if current == changes[name]:
+                            _change(path, observed[name])
+                        elif current != observed[name]:
+                            failed.append(name)
+                    except (OSError, ValueError):
+                        failed.append(name)
+                if failed:
+                    paths = ", ".join(failed)
+                    raise OSError(f"{error}\nCould not restore files after interrupted setup: {paths}") from error
+            raise
+
+
+def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = None) -> dict:
+    """Install pinned assets and return the persisted harness receipt."""
+    from .setup_guidance import install_guidance
+    from .setup_legacy import has_legacy_setup
+
+    project = _project_root(project, harness)
+    root, manifest, host, targets, manifest_hash, host_hash = _publication(harness, manifest_path)
+    if host.get("requires_git_root") and not (project / ".git").exists():
+        raise ValueError("Hermes project skills require the Git checkout root. Pass it to --project.")
+
+    relative = setup_receipt(harness)
+    state_path = _safe_destination(project, relative)
+    state = _read_optional(state_path)
+    previous = _receipt(state, state_path, host, targets) if state is not None else None
+    if previous is None and has_legacy_setup(project, harness):
+        raise ValueError(_legacy_message(harness) + " Then run setup again.")
+    owned = set(previous["owned_files"]) if previous else set()
+    observed = {relative: state}
+    changes = {}
+    hashes = {}
+    conflicts = []
+    for target, asset in sorted(targets.items()):
+        content = _checked_content(root, asset)
+        hashes[target] = asset["sha256"]
+        current = _read_optional(_safe_destination(project, target))
+        observed[target] = current
+        if current is None:
+            owned.add(target)
+            changes[target] = content
+        elif current != content:
+            if _checkout_text_variant(target, current, content, set()):
+                if target in owned:
+                    changes[target] = content
+            else:
+                conflicts.append(target)
+    if conflicts:
+        raise ValueError("Existing files differ. Preserve or reconcile them before setup:\n" + "\n".join(conflicts))
+
+    instructions = host["instructions"]
+    if instructions in hashes:
+        metadata = {"guidance_sha256": hashes[instructions]}
+    else:
+        current = _read_optional(_safe_destination(project, instructions))
+        observed[instructions] = current
+        guidance, metadata = install_guidance(harness, current, host["setup_directory"], previous)
+        if guidance != current:
+            changes[instructions] = guidance
+    record = {
+        "schema_version": 1,
+        "release": manifest["release"],
+        "cli_version": __version__,
+        "harness": harness,
+        "manifest_sha256": manifest_hash,
+        "harness_manifest_sha256": host_hash,
+        "instructions": instructions,
         "skill_directory": host["skill_directory"],
-        "files": {target: sha256(content) for target, content in sorted(desired.items())},
+        "files": hashes,
+        "owned_files": sorted(owned),
+        **metadata,
     }
-    state["harnesses"][harness] = provenance
-    desired[context] = updated
-    desired[STATE] = (json.dumps(state, indent=2, sort_keys=True) + "\n").encode()
-    for target, content in desired.items():
-        destination = project / target
-        if not destination.exists() or destination.read_bytes() != content:
-            _atomic_write(destination, content)
-    return provenance
+    encoded = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode()
+    # Record ownership before writing assets so an interrupted install can resume.
+    if encoded != state:
+        changes = {relative: encoded, **changes}
+    _commit(project, relative, observed, changes, restore_on_error=True)
+    return record
+
+
+def _legacy_message(harness: str) -> str:
+    return f"Legacy {harness} setup found. Run harness-lab uninstall {harness} --legacy --project PATH."
+
+
+class UninstallResult(NamedTuple):
+    found: bool
+    kept: list[str]
+    unresolved_guidance: str | None = None
+
+
+def uninstall_setup(project: Path, harness: str, *, legacy: bool = False,
+                    manifest_path: Path | None = None) -> UninstallResult:
+    """Remove unchanged owned files and report retained edits."""
+    project = _project_root(project, harness)
+    if legacy:
+        from .setup_legacy import LEGACY_STATE, uninstall_legacy
+
+        if not _safe_destination(project, LEGACY_STATE).exists():
+            return UninstallResult(False, [])
+        with _setup_lock(project, LEGACY_STATE):
+            return UninstallResult(*uninstall_legacy(project, harness))
+
+    from .setup_guidance import uninstall_guidance
+    from .setup_legacy import has_legacy_setup
+
+    relative = setup_receipt(harness)
+    state_path = _safe_destination(project, relative)
+    state = _read_optional(state_path)
+    if state is None:
+        if has_legacy_setup(project, harness):
+            raise ValueError(_legacy_message(harness))
+        return UninstallResult(False, [])
+    _, _, host, targets, _, _ = _publication(harness, manifest_path)
+    record = _receipt(state, state_path, host, targets)
+    owned = set(record["owned_files"])
+    observed = {relative: state}
+    changes = {}
+    kept = []
+    for target, digest in sorted(record["files"].items()):
+        current = _read_optional(_safe_destination(project, target))
+        observed[target] = current
+        if current is None:
+            continue
+        if sha256(current) == digest or _checkout_text_variant(target, current, None, {digest}):
+            if target in owned:
+                changes[target] = None
+        else:
+            kept.append(target)
+
+    instructions = host["instructions"]
+    if instructions not in record["files"]:
+        current = _read_optional(_safe_destination(project, instructions))
+        observed[instructions] = current
+        guidance, retained = uninstall_guidance(harness, current, record)
+        if retained:
+            kept.append(instructions)
+        elif guidance != current:
+            changes[instructions] = guidance
+    unresolved = instructions if instructions in kept else None
+    if unresolved:
+        # Retain guidance dependencies and the receipt until removal can finish.
+        for name in GUIDE_NAMES:
+            changes.pop(f"{host['setup_directory']}/{name}", None)
+    else:
+        # Detach native guidance before deleting its guides and remove the receipt last.
+        if instructions in changes:
+            guidance = changes.pop(instructions)
+            changes = {instructions: guidance, **changes}
+        changes[relative] = None
+    _commit(project, relative, observed, changes)
+    return UninstallResult(True, sorted(kept), unresolved)

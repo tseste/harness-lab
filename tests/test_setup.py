@@ -10,18 +10,24 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from harness_lab.setup import BEGIN, END, HARNESSES, STATE, _relative, apply_setup, published_root
+from harness_lab.setup import HARNESSES, _checkout_text_variant, _relative, apply_setup, published_root, uninstall_setup
 
 
-LEGACY_CLAUDE_GUIDANCE = (
-    b"<!-- harness-lab:begin -->\n@.agent-setup/JUDGMENT.md\n"
-    b"For specialist routing, see `.agent-setup/ROUTING.md`. "
-    b"For production ML changes, use `.agent-setup/production-ml-working-agreement.md`.\n"
-    b"<!-- harness-lab:end -->\n"
-)
-LEGACY_HERMES_GUIDANCE = LEGACY_CLAUDE_GUIDANCE.replace(
-    b"@.agent-setup/JUDGMENT.md", b"Read `.agent-setup/JUDGMENT.md` for engineering guidance.",
-)
+SETUP_DIRS = {"codex": ".codex/harness-lab", "claude-code": ".claude/harness-lab",
+              "opencode": ".opencode/harness-lab", "hermes": ".hermes/harness-lab"}
+
+
+def edit_host_manifest(root, harness, edit):
+    manifest_path = root / "setups/manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    entry = manifest["harnesses"][harness]
+    host_path = root / entry["manifest"]
+    host = json.loads(host_path.read_bytes())
+    edit(manifest, host)
+    host_path.write_text(json.dumps(host))
+    entry["sha256"] = hashlib.sha256(host_path.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    return manifest_path
 
 
 class SetupTests(unittest.TestCase):
@@ -51,75 +57,7 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(apply_setup(project, harness), first)
                 after = {path.relative_to(project): path.read_bytes() for path in project.rglob("*") if path.is_file()}
                 self.assertEqual(before, after)
-                self.assertEqual(json.loads((project / STATE).read_bytes())["harnesses"][harness], first)
-
-    def test_claude_and_hermes_share_existing_claude_guidance_in_both_orders(self):
-        for first in ("claude-code", "hermes"):
-            second = "hermes" if first == "claude-code" else "claude-code"
-            legacy = LEGACY_CLAUDE_GUIDANCE if first == "claude-code" else LEGACY_HERMES_GUIDANCE
-            for old_install in (False, True):
-                for newline in (b"\n", b"\r\n"):
-                    with self.subTest(first=first, old_install=old_install, newline=newline), \
-                            tempfile.TemporaryDirectory() as temporary:
-                        project = Path(temporary)
-                        (project / ".git").mkdir()
-                        entry = project / "CLAUDE.md"
-                        local = b"Existing local guidance\r\nSecond local line\r\n"
-                        suffix = b"\r\nAdditional local guidance\r\n"
-                        entry.write_bytes(local)
-                        if old_install:
-                            with patch("harness_lab.setup._guidance", return_value=legacy):
-                                initial = apply_setup(project, first)
-                        else:
-                            initial = apply_setup(project, first)
-                        content = entry.read_bytes()
-                        prefix, block = content.split(BEGIN, 1)
-                        entry.write_bytes(prefix + (BEGIN + block).replace(b"\n", newline) + suffix)
-
-                        result = apply_setup(project, second)
-                        content = entry.read_bytes()
-                        self.assertTrue(content.startswith(prefix))
-                        self.assertTrue(prefix.startswith(local))
-                        self.assertTrue(content.endswith(suffix))
-                        block = content[len(prefix):-len(suffix)]
-                        normalized = block.replace(b"\r\n", b"\n")
-                        self.assertEqual(block, normalized.replace(b"\n", newline))
-                        self.assertIn(b"@.agent-setup/JUDGMENT.md\n", normalized)
-                        self.assertIn(b"When the import above is shown as literal text, read ", normalized)
-                        self.assertEqual(content.count(BEGIN), 1)
-                        self.assertEqual(content.count(END), 1)
-                        self.assertEqual(result["instructions"], "CLAUDE.md")
-                        self.assertFalse((project / "AGENTS.md").exists())
-                        self.assertFalse((project / ".hermes.md").exists())
-                        installed = json.loads((project / STATE).read_bytes())["harnesses"]
-                        digest = hashlib.sha256(normalized).hexdigest()
-                        self.assertEqual(installed[first], {**initial, "guidance_sha256": digest})
-                        self.assertEqual(installed[second], result)
-                        self.assertEqual(result["guidance_sha256"], digest)
-                        before = {path.relative_to(project): path.read_bytes()
-                                  for path in project.rglob("*") if path.is_file()}
-                        for harness in (first, second, first, second):
-                            self.assertEqual(apply_setup(project, harness), installed[harness])
-                        after = {path.relative_to(project): path.read_bytes()
-                                 for path in project.rglob("*") if path.is_file()}
-                        self.assertEqual(before, after)
-
-    def test_shared_claude_guidance_rejects_edits_even_to_an_unrecorded_legacy_block(self):
-        for changed in (LEGACY_CLAUDE_GUIDANCE, LEGACY_HERMES_GUIDANCE,
-                        LEGACY_CLAUDE_GUIDANCE.replace(b"JUDGMENT", b"LOCAL")):
-            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as temporary:
-                project = Path(temporary)
-                (project / ".git").mkdir()
-                apply_setup(project, "claude-code")
-                entry = project / "CLAUDE.md"
-                entry.write_bytes(changed)
-                before = {path.relative_to(project): path.read_bytes()
-                          for path in project.rglob("*") if path.is_file()}
-                with self.assertRaisesRegex(ValueError, "managed guidance differs"):
-                    apply_setup(project, "hermes")
-                after = {path.relative_to(project): path.read_bytes()
-                         for path in project.rglob("*") if path.is_file()}
-                self.assertEqual(before, after)
+                self.assertEqual(json.loads((project / SETUP_DIRS[harness] / "setup.json").read_bytes()), first)
 
     def test_conflict_prevents_partial_install(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -130,8 +68,8 @@ class SetupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Existing files differ"):
                 apply_setup(project, "codex")
             self.assertEqual(file.read_bytes(), b"my private configuration")
-            self.assertFalse((project / ".agent-setup").exists())
-            self.assertFalse((project / STATE).exists())
+            self.assertFalse((project / ".codex/harness-lab").exists())
+            self.assertFalse((project / ".codex/harness-lab/setup.json").exists())
 
     def test_local_changes_are_preserved_on_repeat(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -155,21 +93,22 @@ class SetupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "linked setup path"):
                 apply_setup(project, "codex")
             self.assertEqual(list(Path(other).iterdir()), [])
-            self.assertFalse((project / STATE).exists())
+            self.assertFalse((project / ".codex/harness-lab/setup.json").exists())
 
     def test_windows_reparse_destinations_are_rejected_before_writes(self):
-        for harness, target in (("codex", ".codex"), ("codex", ".agent-setup"),
-                                ("codex", ".harness-lab"), ("codex", "AGENTS.md"),
-                                ("hermes", ".hermes.md")):
+        for harness, target in (("codex", ".codex"), ("codex", ".codex/agents"),
+                                ("codex", ".codex/harness-lab"), ("codex", ".codex/config.toml"),
+                                ("hermes", ".hermes/skills/harness-lab-project-guidance/SKILL.md")):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 # apply_setup resolves the root, including Windows TEMP's 8.3 aliases.
                 project = Path(temporary).resolve()
                 (project / ".git").mkdir()
                 linked = project / target
-                if target == "AGENTS.md":
-                    linked.write_bytes(b"Existing guidance\r\n")
+                if target.endswith((".toml", ".md")):
+                    linked.parent.mkdir(parents=True, exist_ok=True)
+                    linked.write_bytes(b"# Existing guidance\r\n")
                 else:
-                    linked.mkdir()
+                    linked.mkdir(parents=True)
                 original_lstat = Path.lstat
 
                 def reparse_lstat(path, *args, **kwargs):
@@ -182,10 +121,10 @@ class SetupTests(unittest.TestCase):
                 with patch.object(Path, "lstat", reparse_lstat):
                     with self.assertRaisesRegex(ValueError, "linked setup path"):
                         apply_setup(project, harness)
-                self.assertFalse((project / STATE).exists())
-                self.assertFalse((project / ".agent-setup/JUDGMENT.md").exists())
+                self.assertFalse((project / ".codex/harness-lab/setup.json").exists())
+                self.assertFalse((project / SETUP_DIRS[harness] / "JUDGMENT.md").exists())
                 if linked.is_file():
-                    self.assertEqual(linked.read_bytes(), b"Existing guidance\r\n")
+                    self.assertEqual(linked.read_bytes(), b"# Existing guidance\r\n")
                 else:
                     self.assertEqual(list(linked.iterdir()), [])
 
@@ -198,30 +137,35 @@ class SetupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "linked setup path"):
                 apply_setup(project, "codex")
             self.assertEqual(list(Path(other).iterdir()), [])
-            self.assertFalse((project / STATE).exists())
+            self.assertFalse((project / ".codex/harness-lab/setup.json").exists())
 
     @unittest.skipUnless(shutil.which("git"), "Git is required for checkout conversion")
     def test_autocrlf_checkout_preserves_hashed_assets_and_project_guidance(self):
         source = Path(__file__).resolve().parents[1]
-        if not (source / ".git").exists():
-            self.skipTest("Checkout conversion requires the source Git checkout")
-        indexed = subprocess.check_output(
-            ["git", "ls-files", "-z", "--", "setups", "README.md"], cwd=source,
-        ).decode().split("\0")[:-1]
         with tempfile.TemporaryDirectory() as temporary:
+            seed = Path(temporary) / "seed"
+            shutil.copytree(source / "setups", seed / "setups", ignore=shutil.ignore_patterns("__pycache__"))
+            for name in (".gitattributes", "README.md"):
+                shutil.copyfile(source / name, seed / name)
+            subprocess.run(["git", "init", "--quiet"], cwd=seed, check=True)
+            subprocess.run(["git", "-c", "core.autocrlf=false", "add", "--", ".gitattributes", "README.md", "setups"],
+                           cwd=seed, check=True)
+            indexed = subprocess.check_output(
+                ["git", "ls-files", "-z", "--", "setups", "README.md"], cwd=seed,
+            ).decode().split("\0")[:-1]
             checkout = Path(temporary) / "checkout"
             checkout.mkdir()
             subprocess.run(["git", "-c", "core.autocrlf=true", "checkout-index",
-                            f"--prefix={checkout.as_posix()}/", "--", *indexed], cwd=source, check=True)
+                            f"--prefix={checkout.as_posix()}/", "--", *indexed], cwd=seed, check=True)
             self.assertIn(b"\r\n", (checkout / "README.md").read_bytes())
             assets = [name for name in indexed if name.startswith("setups/")]
             expected = subprocess.check_output(
-                ["git", "ls-files", "--stage", "--", *assets], cwd=source,
+                ["git", "ls-files", "--stage", "--", *assets], cwd=seed,
             ).decode().splitlines()
             expected_hashes = [line.split()[1] for line in expected]
             actual_hashes = subprocess.check_output(
                 ["git", "hash-object", "--no-filters", "--", *(str(checkout / name) for name in assets)],
-                cwd=source,
+                cwd=seed,
             ).decode().splitlines()
             self.assertEqual(actual_hashes, expected_hashes)
             for harness in HARNESSES:
@@ -250,60 +194,62 @@ class SetupTests(unittest.TestCase):
                     self.assertEqual((project / relative).read_bytes(), content)
                     self.assertEqual(hashlib.sha256(content).hexdigest(), first["files"][relative])
 
-    def test_checkout_equivalence_rejects_binary_changes_and_other_file_types(self):
-        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as bundle:
-            project, root = Path(temporary), Path(bundle)
-            shutil.copytree(published_root() / "setups", root / "setups")
-            manifest_path = root / "setups/manifest.json"
-            manifest = json.loads(manifest_path.read_bytes())
-            shared = manifest["shared_files"][0]
-            shared["target"] = ".agent-setup/JUDGMENT.bin"
-            manifest_path.write_text(json.dumps(manifest))
-            apply_setup(project, "codex", manifest_path=manifest_path)
-            binary = project / shared["target"]
-            original = binary.read_bytes()
-            binary.write_bytes(original.replace(b"\n", b"\r\n"))
-            with self.assertRaisesRegex(ValueError, "Existing files differ"):
-                apply_setup(project, "codex", manifest_path=manifest_path)
-            binary.write_bytes(original)
-            text = project / ".agent-setup/ROUTING.md"
+    def test_checkout_equivalence_rejects_other_file_types(self):
+        canonical = b"First line\nSecond line\n"
+        converted = b"First line\r\nSecond line\r\n"
+        self.assertFalse(_checkout_text_variant(".codex/harness-lab/guide.bin", converted, canonical, set()))
+
+    def test_nul_bearing_guide_is_a_local_edit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            apply_setup(project, "codex")
+            text = project / ".codex/harness-lab/ROUTING.md"
             changed = b"\0" + text.read_bytes().replace(b"\n", b"\r\n")
             text.write_bytes(changed)
             with self.assertRaisesRegex(ValueError, "Existing files differ"):
-                apply_setup(project, "codex", manifest_path=manifest_path)
+                apply_setup(project, "codex")
             self.assertEqual(text.read_bytes(), changed)
 
     def test_modified_managed_guidance_is_preserved(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
             apply_setup(project, "codex")
-            entry = project / "AGENTS.md"
-            content = entry.read_bytes().replace(b"engineering guidance", b"my changed guidance")
+            entry = project / ".codex/config.toml"
+            content = entry.read_bytes().replace(b"JUDGMENT.md", b"LOCAL.md")
             entry.write_bytes(content)
-            with self.assertRaisesRegex(ValueError, "managed guidance differs"):
+            with self.assertRaises(ValueError):
                 apply_setup(project, "codex")
             self.assertEqual(entry.read_bytes(), content)
 
-    def test_unmodified_managed_files_upgrade_across_harnesses(self):
+    def test_upgrading_one_harness_leaves_other_guides_and_receipts_unchanged(self):
         with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as bundle:
             project, root = Path(temporary), Path(bundle)
-            source = published_root()
-            shutil.copytree(source / "setups", root / "setups")
-            installed = apply_setup(project, "codex")
-            for relative in installed["files"]:
-                file = project / relative
-                file.write_bytes(file.read_bytes().replace(b"\n", b"\r\n"))
-            manifest_path = root / "setups/manifest.json"
-            manifest = json.loads(manifest_path.read_bytes())
-            shared = manifest["shared_files"][0]
-            content = (root / shared["source"]).read_bytes() + b"\nPublished revision.\n"
-            (root / shared["source"]).write_bytes(content)
-            shared["sha256"] = hashlib.sha256(content).hexdigest()
-            manifest["release"] = "v0.2.0"
-            manifest_path.write_text(json.dumps(manifest))
-            apply_setup(project, "claude-code", manifest_path=manifest_path)
-            apply_setup(project, "opencode", manifest_path=manifest_path)
-            self.assertEqual((project / shared["target"]).read_bytes(), content)
+            shutil.copytree(published_root() / "setups", root / "setups")
+            codex = apply_setup(project, "codex")
+            claude = apply_setup(project, "claude-code")
+            claude_paths = [*claude["files"], claude["instructions"], ".claude/harness-lab/setup.json"]
+            claude_before = {path: (project / path).read_bytes() for path in claude_paths}
+            codex_path = project / ".codex/harness-lab/JUDGMENT.md"
+            codex_path.write_bytes(codex_path.read_bytes().replace(b"\n", b"\r\n"))
+            source = root / "setups/JUDGMENT.md"
+            revised = source.read_bytes() + b"\nPublished revision.\n"
+            source.write_bytes(revised)
+            def update_guide(manifest, host):
+                digest = hashlib.sha256(revised).hexdigest()
+                for entry in [*manifest["guide_files"], *host["files"]]:
+                    if entry["source"] == "setups/JUDGMENT.md":
+                        entry["sha256"] = digest
+                manifest["release"] = "v9.9.9"
+
+            for harness in HARNESSES:
+                manifest_path = edit_host_manifest(root, harness, update_guide)
+            with self.assertRaises(ValueError):
+                apply_setup(project, "codex", manifest_path=manifest_path)
+            self.assertTrue(uninstall_setup(project, "codex")[0])
+            result = apply_setup(project, "codex", manifest_path=manifest_path)
+            self.assertNotEqual(codex["release"], result["release"])
+            self.assertEqual(codex_path.read_bytes(), revised)
+            self.assertEqual({path: (project / path).read_bytes() for path in claude_paths}, claude_before)
 
 
 if __name__ == "__main__":

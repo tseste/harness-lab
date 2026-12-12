@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "harness": "codex",
-  "instructions": "AGENTS.md",
+  "instructions": ".codex/config.toml",
   "skill_directory": ".agents/skills",
   "requires_git_root": false,
   "files": [
@@ -24,6 +24,22 @@
       "source": "setups/codex/staff-security-reviewer.toml",
       "target": ".codex/agents/staff-security-reviewer.toml",
       "sha256": "8f83ffc49d18ccfdb08b981e3ff0dec311a24c98422eab53d0a23c987a681ffe"
+    },
+    {
+      "source": "setups/JUDGMENT.md",
+      "sha256": "586ebddf927f9ce464baa9ba927feac03e2f8095b33028c553f25651a8b21e7d",
+      "target": ".codex/harness-lab/JUDGMENT.md"
+    },
+    {
+      "source": "setups/ROUTING.md",
+      "sha256": "3ce32aa387f7659ac50c733fd16af411c0dca7a920185e924320984de22396aa",
+      "target": ".codex/harness-lab/ROUTING.md"
+    },
+    {
+      "source": "setups/production-ml-working-agreement.md",
+      "sha256": "8ed469b3649e3393c004da4b6534ff68c95a5155f25f10a740ecd76c0f695af2",
+      "target": ".codex/harness-lab/production-ml-working-agreement.md"
     }
-  ]
+  ],
+  "setup_directory": ".codex/harness-lab"
 }

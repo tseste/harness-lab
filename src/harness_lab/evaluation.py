@@ -14,10 +14,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 
 from .grading import GROUP_TIMEOUT_SECONDS, ORACLE_APIS, TRUSTED_OVERHEAD_SECONDS
+from .setup_layout import PROJECT_LAYOUT
 
 SCHEMA = 1
 GROUPS = ("f2p", "p2p")
@@ -217,6 +219,8 @@ def score_trial(row, task, trial, started, workspace, output, python, runtime, g
 def execute_arm(arm: Path, task, settings, skill, python, runtime,
                 inherited_setup: Path | None = None, published_setup=None):
     from .execution import execute_trial
+    from .setup import _safe_destination
+
     arm.mkdir(parents=True)
     rows = []
     metadata = {"schema": SCHEMA, "settings": settings, "task": task["name"],
@@ -247,8 +251,18 @@ def execute_arm(arm: Path, task, settings, skill, python, runtime,
         started = time.monotonic()
         print(f"{arm.name}: trial {repeat + 1}/{settings['repeats']}", flush=True)
         try:
+            codex_config = PROJECT_LAYOUT["codex"][1]
+            developer_instructions = None
+            if settings["harness"] == "codex" and setup and setup.get("instructions") == codex_config:
+                # The isolated CLI does not load project config for an untrusted workspace.
+                config = _safe_destination(workspace, codex_config)
+                with config.open("rb") as stream:
+                    developer_instructions = tomllib.load(stream).get("developer_instructions")
+                if not isinstance(developer_instructions, str):
+                    raise ValueError(f"Published Codex developer instructions are missing from {codex_config}.")
             row = execute_trial(workspace=workspace, prompt=task["prompt"], profile=profile,
-                                output=trial / "agent", settings=settings)
+                                output=trial / "agent", settings=settings,
+                                developer_instructions=developer_instructions)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             row = {"status": "error", "error": str(error)}
         score_trial(row, task, trial.name, started, workspace, trial / "verifier", python, runtime, grade)

@@ -1,10 +1,15 @@
 {
   "schema_version": 1,
   "harness": "hermes",
-  "instructions": "AGENTS.md",
+  "instructions": ".hermes/skills/harness-lab-project-guidance/SKILL.md",
   "skill_directory": ".hermes/skills",
   "requires_git_root": true,
   "files": [
+    {
+      "source": "setups/hermes/harness-lab-project-guidance/SKILL.md",
+      "target": ".hermes/skills/harness-lab-project-guidance/SKILL.md",
+      "sha256": "3d8e9b4e909d4f0bb2dcc4cfd417ab69be0a5accfa3b1bc60279aed378c7df6d"
+    },
     {
       "source": "setups/hermes/ml-release-reviewer/SKILL.md",
       "target": ".hermes/skills/ml-release-reviewer/SKILL.md",
@@ -24,6 +29,22 @@
       "source": "setups/hermes/staff-security-reviewer/SKILL.md",
       "target": ".hermes/skills/staff-security-reviewer/SKILL.md",
       "sha256": "119ba099cf6382b91f87c84b57bd3de5dea42b5812f64e5f9876d1a26ad5b567"
+    },
+    {
+      "source": "setups/JUDGMENT.md",
+      "sha256": "586ebddf927f9ce464baa9ba927feac03e2f8095b33028c553f25651a8b21e7d",
+      "target": ".hermes/harness-lab/JUDGMENT.md"
+    },
+    {
+      "source": "setups/ROUTING.md",
+      "sha256": "3ce32aa387f7659ac50c733fd16af411c0dca7a920185e924320984de22396aa",
+      "target": ".hermes/harness-lab/ROUTING.md"
+    },
+    {
+      "source": "setups/production-ml-working-agreement.md",
+      "sha256": "8ed469b3649e3393c004da4b6534ff68c95a5155f25f10a740ecd76c0f695af2",
+      "target": ".hermes/harness-lab/production-ml-working-agreement.md"
     }
-  ]
+  ],
+  "setup_directory": ".hermes/harness-lab"
 }
