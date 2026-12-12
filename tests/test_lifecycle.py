@@ -176,10 +176,11 @@ class LifecycleTests(unittest.TestCase):
     def test_install_can_resume_with_ownership_after_an_interruption(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
+            config = project.resolve() / ".codex/config.toml"
             original = snapshot(project)
 
             def interrupted_write(path, content):
-                if path == project / ".codex/config.toml":
+                if path == config:
                     raise SystemExit(90)
                 _atomic_write(path, content)
 
@@ -251,7 +252,7 @@ class LifecycleTests(unittest.TestCase):
     def test_uninstall_detaches_guidance_before_removing_referenced_files(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
-            config = project / ".codex/config.toml"
+            config = project.resolve() / ".codex/config.toml"
             config.parent.mkdir()
             config.write_text("# Existing configuration\n")
             original = snapshot(project)
