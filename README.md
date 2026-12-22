@@ -1,12 +1,8 @@
 # Harness Lab
 
-As agent rules and skills accumulate, it gets harder to tell which additions earn their place. A skill can help on the task you added it for and break behavior your project already relies on.
+Harness Lab installs versioned project setups for Codex, Claude Code, OpenCode, and Hermes. Compare your current Codex setup with a proposed skill or instruction change to see where it helps and where it introduces regressions.
 
-Harness Lab installs versioned project setups for Codex, Claude Code, OpenCode, and Hermes. Compare your current Codex setup with the same setup plus a candidate skill before you adopt it.
-
-## Scope
-
-Harness Lab measures and explains agent performance. You supply the configurations and decide what to change or adopt. Repeats measure variability with the supplied configurations fixed. GEPA integration, candidate generation, tuning, automatic promotion, and runtime routing are outside the project's permanent scope. Everyday agent sessions work independently of Harness Lab.
+Evaluations measure and explain agent performance. You supply the configurations and decide what to change or adopt. Repeats hold those configurations fixed, and results never drive automatic optimization. Everyday agent sessions work independently of Harness Lab.
 
 ## Features
 
