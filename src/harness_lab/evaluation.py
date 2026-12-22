@@ -1,4 +1,4 @@
-"""Measure the effect of a change to a Codex setup."""
+"""Measure a Codex baseline or compare it with a supplied change."""
 from __future__ import annotations
 
 import argparse
@@ -23,6 +23,12 @@ from .setup_layout import PROJECT_LAYOUT
 
 SCHEMA = 1
 GROUPS = ("f2p", "p2p")
+PERFORMANCE_METRICS = (
+    ("agent_seconds", "agent time (s)"), ("trial_seconds", "end-to-end time (s)"),
+    ("tokens", "total tokens"), ("input_tokens", "input tokens"),
+    ("cached_input_tokens", "cached input tokens"), ("output_tokens", "output tokens"),
+    ("cost_usd", "cost (USD)"),
+)
 LOCAL_CHECKS = {
     "serving-rpc-v1": Path(__file__).with_name("local_checks") / "serving.py",
     "feature-parity-rpc-v1": Path(__file__).with_name("local_checks") / "feature_parity.py",
@@ -336,7 +342,7 @@ def summarize(rows):
         result["local"] = {"passed": sum(score["passed"] for score in local),
                            "total": sum(score["total"] for score in local)}
         result["local_coverage"] = sum(score["total"] > 0 for score in local)
-    for key in ("agent_seconds", "trial_seconds", "tokens", "input_tokens", "cached_input_tokens", "output_tokens", "cost_usd"):
+    for key, _ in PERFORMANCE_METRICS:
         values = [r[key] for r in scored if r.get(key) is not None]
         result[key] = {"median": median(values) if values else None, "n": len(values)}
     return result
@@ -346,10 +352,10 @@ def rate(value):
     return value["passed"] / value["total"] if value["total"] else None
 
 
-def correctness_metrics(before, after):
+def correctness_metrics(*summaries):
     metrics = (("completion", "task completion"), ("f2p", "new behavior (F2P)"),
                ("p2p", "existing behavior (P2P)"))
-    if "local" in before or "local" in after:
+    if any("local" in summary for summary in summaries):
         metrics += (("local", "local checks"),)
     return metrics
 
@@ -398,36 +404,87 @@ def compare_results(before, after):
     return a, b, matched, decision
 
 
+def _display_score(score):
+    return f"{score['passed']}/{score['total']} ({rate(score):.1%})" if score and score["total"] else "N/A"
+
+
+def _display_median(measure):
+    return f"{measure['median']:.4g} (n={measure['n']})" if measure["median"] is not None else "N/A"
+
+
 def comparison_table(a, b, matched):
     changes = {}
     lines = ["| Metric | Baseline | Candidate | Change |", "|---|---:|---:|---:|"]
     for key, label in correctness_metrics(a, b):
         av, bv = a.get(key), b.get(key)
 
-        def display(value):
-            return f"{value['passed']}/{value['total']} ({rate(value):.1%})" if value and value["total"] else "N/A"
-
         delta = (f"{100 * (rate(bv) - rate(av)):+.1f} pp"
                  if matched and av and bv and av["total"] and bv["total"] else "N/A")
-        lines.append(f"| {label[0].upper() + label[1:]} | {display(av)} | {display(bv)} | {delta} |")
+        lines.append(f"| {label[0].upper() + label[1:]} | {_display_score(av)} | {_display_score(bv)} | {delta} |")
     if "local" in a or "local" in b:
         lines.append("| Attempts with local scores | "
                      f"{a.get('local_coverage', 0)} | {b.get('local_coverage', 0)} | — |")
-    for key, label in (("agent_seconds", "Agent time (s)"), ("trial_seconds", "End-to-end time (s)"),
-                       ("tokens", "Total tokens"), ("input_tokens", "Input tokens"),
-                       ("cached_input_tokens", "Cached input tokens"), ("output_tokens", "Output tokens"), ("cost_usd", "Cost (USD)")):
+    for key, label in PERFORMANCE_METRICS:
         av, bv = a[key], b[key]
-        def display(value):
-            return f"{value['median']:.4g} (n={value['n']})" if value["median"] is not None else "N/A"
         measured = matched and av["n"] == a["completion"]["total"] and bv["n"] == b["completion"]["total"]
         changes[key] = bv["median"] / av["median"] - 1 if measured and av["median"] else None
         delta = f"{changes[key]:+.1%}" if changes[key] is not None else "N/A"
-        lines.append(f"| Median {label.lower()} | {display(av)} | {display(bv)} | {delta} |")
+        lines.append(f"| Median {label} | {_display_median(av)} | {_display_median(bv)} | {delta} |")
     lines.append(f"| Infrastructure failures | {a['infrastructure_failures']} | {b['infrastructure_failures']} | — |")
     if "local" in a or "local" in b:
         lines += ["", "F2P and P2P show upstream scores for Oracle tasks. "
                   "Verified completion requires a completed attempt and passing all applicable checks."]
     return lines, changes
+
+
+def baseline_table(summary):
+    lines = ["| Metric | Baseline |", "|---|---:|"]
+    for key, label in correctness_metrics(summary):
+        lines.append(f"| {label[0].upper() + label[1:]} | {_display_score(summary[key])} |")
+    if "local" in summary:
+        lines.append(f"| Attempts with local scores | {summary['local_coverage']} |")
+    for key, label in PERFORMANCE_METRICS:
+        lines.append(f"| Median {label} | {_display_median(summary[key])} |")
+    lines.append(f"| Infrastructure failures | {summary['infrastructure_failures']} |")
+    return lines
+
+
+def render_baseline(run: Path, metadata, rows):
+    summary = summarize(rows)
+    settings = metadata["settings"]
+    task_fingerprint = fingerprint(metadata["task_inputs"])
+    setup_release = metadata["published_setup"]["release"]
+    lines = ["# Harness Lab measured baseline", "",
+             f"Measured `{metadata['task']}` with model `{settings['model']}`.", "",
+             *baseline_table(summary), "",
+             "Timeouts count as incomplete. Infrastructure failures are tracked separately. "
+             "N/A indicates unavailable measurements.", "",
+             "## Provenance", "",
+             f"- Harness `{settings['harness']}`, backend `{settings['backend']}`, CLI version `{settings['agent_version']}`.",
+             f"- Reasoning effort `{settings['reasoning_effort']}` and timeout {settings['timeout_seconds']} seconds.",
+             f"- Task input fingerprint `{task_fingerprint}`.",
+             f"- Published setup `{setup_release}`.",
+             f"- Run directory `{run}` contains `baseline/run.json` and `baseline/results.json`.", "",
+             f"## Attempts ({len(rows)})", "",
+             "| Attempt | Outcome | Execution status | Evidence relative to run directory |", "|---|---|---|---|"]
+    attempts = []
+    for row in rows:
+        trial = Path("baseline") / row["trial"]
+        evidence = {"result": (trial / "result.json").as_posix(), "inputs": (trial / "inputs.json").as_posix()}
+        for directory in ("agent", "verifier"):
+            if (run / trial / directory).is_dir():
+                evidence[directory] = (trial / directory).as_posix()
+        execution_status = row["execution_status"]
+        attempts.append({"trial": row["trial"], "status": row["status"],
+                         "execution_status": execution_status, "evidence": evidence})
+        paths = ", ".join(f"`{path}`" for path in evidence.values())
+        lines.append(f"| {row['trial']} | {row['status']} | {execution_status} | {paths} |")
+
+    (run / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_json(run / "report.json", {"schema": SCHEMA, "task": metadata["task"], "settings": settings,
+                                     "task_input_fingerprint": task_fingerprint, "published_setup": setup_release,
+                                     "manifest": "baseline/run.json", "results": "baseline/results.json",
+                                     "baseline": summary, "attempts": attempts})
 
 
 def render_report(run: Path, baseline_path: Path, before_meta, before, after_meta, after):
@@ -467,12 +524,13 @@ def main(argv=None):
                         help="Harness to run")
     parser.add_argument("--task", help="Work to evaluate with --perspective, or a single benchmark name or directory")
     parser.add_argument("--perspective", help="Select a curated suite in combination with --task")
-    changes = parser.add_mutually_exclusive_group(required=True)
+    changes = parser.add_mutually_exclusive_group()
     changes.add_argument("--change", nargs=2, metavar=("TYPE", "PATH"),
-                         help="Add a skill directory or replace the project instructions file")
+                         help="Compare a change of type skill (directory) or instructions (Markdown file) against the baseline")
     changes.add_argument("--skill", type=Path, help="Shortcut for --change skill DIR")
     parser.add_argument("--repeats", type=int, default=3)
-    parser.add_argument("--baseline", type=Path, help="Saved measured arm or comparison (uses its candidate)")
+    parser.add_argument("--baseline", type=Path,
+                        help="Reuse a saved measured arm or a comparison's candidate with a change (isolated runner)")
     parser.add_argument("--model", required=True, help="Exact provider model ID (recorded in every trial)")
     parser.add_argument("--model-fingerprint", help="Trusted model artifact hash or immutable provider revision")
     parser.add_argument("--agent-version", help="Require this exact installed Codex version")
@@ -485,17 +543,24 @@ def main(argv=None):
     try:
         if args.repeats < 1 or args.timeout_seconds < 1:
             raise ValueError("--repeats and --timeout-seconds must be positive")
-        change_type, source = args.change or ("skill", args.skill)
-        source = Path(source).expanduser().resolve()
-        if change_type == "skill":
-            if not (source / "SKILL.md").is_file():
-                raise ValueError("A skill change requires a directory containing SKILL.md")
-            inventory(source)
-        elif change_type == "instructions":
-            if not source.is_file():
-                raise ValueError("An instructions change requires a replacement Markdown file")
-        else:
-            raise ValueError(f"Unknown change type {change_type!r}. Choose skill or instructions.")
+        change_type, source = (None, None)
+        if args.change:
+            change_type, source = args.change
+        elif args.skill:
+            change_type, source = "skill", args.skill
+        if args.baseline and source is None:
+            raise ValueError("--baseline requires --change or --skill")
+        if source is not None:
+            source = Path(source).expanduser().resolve()
+            if change_type == "skill":
+                if not (source / "SKILL.md").is_file():
+                    raise ValueError("A skill change requires a directory containing SKILL.md")
+                inventory(source)
+            elif change_type == "instructions":
+                if not source.is_file():
+                    raise ValueError("An instructions change requires a replacement Markdown file")
+            else:
+                raise ValueError(f"Unknown change type {change_type!r}. Choose skill or instructions.")
         endpoint = os.environ.get("HARNESS_LAB_INFERENCE_URL")
         if endpoint and change_type == "instructions":
             raise ValueError("Instruction replacement uses the native Codex runner. Unset HARNESS_LAB_INFERENCE_URL.")
@@ -549,9 +614,11 @@ def main(argv=None):
         runs.mkdir(parents=True, exist_ok=True)
         run = Path(tempfile.mkdtemp(prefix="eval-", dir=runs))
         print(f"Run directory: {run}", flush=True)
-        # All solving inputs are frozen before either arm executes.
-        frozen_skill = run / "inputs" / "skill" / source.name
-        copy_input(source, frozen_skill)
+        # All solving inputs are frozen before any arm executes.
+        frozen_skill = None
+        if source is not None:
+            frozen_skill = run / "inputs" / "skill" / source.name
+            copy_input(source, frozen_skill)
         frozen_task = run / "inputs" / "task"
         copy_input(task["source"], frozen_task)
         task_name = task["name"]
@@ -562,15 +629,21 @@ def main(argv=None):
         else:
             base = run / "baseline"
             before_meta, before = execute_arm(base, task, settings, None, python, runtime)
-        after_meta, after = execute_arm(run / "candidate", task, settings, frozen_skill, python, runtime,
-                                       inherited_setup=base / "setup", published_setup=before_meta["published_setup"])
-        render_report(run, base, before_meta, before, after_meta, after)
+        rows = before
+        if frozen_skill is None:
+            render_baseline(run, before_meta, before)
+        else:
+            after_meta, after = execute_arm(run / "candidate", task, settings, frozen_skill, python, runtime,
+                                           inherited_setup=base / "setup", published_setup=before_meta["published_setup"])
+            render_report(run, base, before_meta, before, after_meta, after)
+            rows = before + after
         if output:
             output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(run / "report.md", output)
         print(f"Report: {output or run / 'report.md'}", flush=True)
-        print(read_json(run / "report.json")["decision"], flush=True)
-        if any(r["status"] not in {"passed", "failed", "timeout"} for r in before + after):
+        if frozen_skill is not None:
+            print(read_json(run / "report.json")["decision"], flush=True)
+        if any(r["status"] not in {"passed", "failed", "timeout"} for r in rows):
             return 2
         return 0
     except (OSError, ValueError, subprocess.SubprocessError) as error:

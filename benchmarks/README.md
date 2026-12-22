@@ -1,6 +1,6 @@
 # Benchmarks
 
-Use a benchmark to decide whether a change belongs in your default agent setup. Run the same problems on the same harness and model with your current setup and with the proposed change. Check correctness first, then compare time and token use across comparable attempts.
+Use a benchmark to measure your agent setup or decide whether to adopt a change. For comparisons, run the same problems on the same harness and model with both setups. Check correctness first, then compare time and token use across comparable attempts.
 
 ## Supported suites
 
@@ -27,60 +27,76 @@ For each problem, the report shows scores for new behavior (F2P), preserved beha
 
 These problems ship with the CLI. API pagination and the three Oracle cases execute submitted code and use Linux bubblewrap for grading. The other problems grade data files. You can also pass a task directory such as `./benchmarks/release-verification` from a checkout. [Benchmark categories](categories.md) · [Manual subscription walkthrough](subscriptions.md)
 
-## Run a comparison
+## Run an evaluation
 
 ### Native Codex
 
-Sign in with `codex login` and run the comparison from the project you want to measure. Suites use native Codex. If you have configured the isolated endpoint runner, unset `HARNESS_LAB_INFERENCE_URL` first.
+Sign in with `codex login` and run the benchmark from the project you want to measure. Suites use native Codex. If you have configured the isolated endpoint runner, unset `HARNESS_LAB_INFERENCE_URL` first. Omit the change to measure just your current setup.
 
 ```sh
-harness-lab eval --harness codex --task implement --perspective ml \
+harness-lab eval --harness codex --task release-verification --repeats 3 \
+  --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
+```
+
+Supply a skill to compare the current setup with the proposed change.
+
+```sh
+harness-lab eval --harness codex --task release-verification \
   --change skill ./verification-methodology --repeats 3 \
   --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
 ```
 
 The runner starts fresh Codex sessions in temporary task directories under your project. Codex loads your usual profile, project instructions, and permissions. The runner adds the skill only in candidate directories and alternates the order of baseline and candidate attempts. Use `--agent-version` to require an exact CLI version.
 
-`--repeats` applies to each problem in each arm. The example runs 18 attempts and produces one report. A correctness regression on any problem leads to a recommendation to keep the baseline when every problem has comparable results.
+`--repeats` applies to each problem in each arm. The baseline example runs three attempts. The comparison runs three baseline and three candidate attempts. With `--task implement --perspective ml`, a comparison with three repeats runs 18 attempts and produces one report. A correctness regression on any problem leads to a recommendation to keep the baseline when every problem has comparable results.
 
 Use `--change instructions ./candidate.md` to test a complete replacement for the Git project root’s `AGENTS.md`. On Linux, bubblewrap presents a snapshot of the original file to baseline sessions and the replacement file to candidate sessions at the same path. The report includes the unified diff and the observed instruction text match. `--skill DIR` remains a shortcut for `--change skill DIR`.
 
-The Markdown report goes in the current directory or at the file passed to `--output`. It includes per-attempt results, usage, and the startup context that the installed Codex CLI exposes. Codex versions vary in the diagnostics they provide. Data-only grading uses the trusted task verifier. Tasks that execute submitted code require Linux and bubblewrap.
+The runner prints the paths to the Markdown report and the JSON attempt records. The Markdown report goes in the current directory or at the file passed to `--output`. The records are saved beside it as `<report>.attempts.json`, with a unique filename if that path already exists. The report includes per-attempt results, usage, and the startup context that the installed Codex CLI exposes. Codex versions vary in the diagnostics they provide. Data-only grading uses the trusted task verifier. Tasks that execute submitted code require Linux and bubblewrap.
 
 For Claude Code, OpenCode, and Hermes, use the [manual subscription walkthrough](subscriptions.md).
 
 ### Isolated Codex endpoint runner
 
-Set `HARNESS_LAB_INFERENCE_URL` to compare a single problem through this backend. It uses the Codex CLI on Linux, bubblewrap, and a Responses-compatible endpoint.
+Set `HARNESS_LAB_INFERENCE_URL` to measure a single problem through this backend. It uses the Codex CLI on Linux, bubblewrap, and a Responses-compatible endpoint.
 
-From a checkout, prefix CLI commands with `uv run --extra eval`.
+From a checkout, prefix CLI commands with `uv run --extra eval`. Run without a change to measure the same pinned setup that `harness-lab setup codex` installs.
 
 ```bash
 export HARNESS_LAB_INFERENCE_URL=https://api.openai.com/v1
 export HARNESS_LAB_INFERENCE_API_KEY=...
+harness-lab eval --harness codex --task serving \
+  --repeats 3 --model YOUR_EXACT_MODEL_ID
+```
+
+Supply a skill to compare the baseline with a candidate that adds that skill.
+
+```bash
 harness-lab eval --harness codex --task serving --skill ./candidate \
   --repeats 3 --model YOUR_EXACT_MODEL_ID
 ```
 
 The candidate directory needs a `SKILL.md` with normal Codex skill metadata. A loopback HTTP endpoint works for a local model. Use `--model-fingerprint` to record a `sha256:...` digest or immutable provider revision.
 
-The default baseline uses the same pinned setup as `harness-lab setup codex`. The candidate adds the declared skill. Each trial starts with the same frozen task files and an empty profile. Trials run with the primary Codex agent and delegation disabled. The verifier and reference answer stay outside the solving sandbox, and credentials stay in the host inference relay.
+Each trial starts with the same frozen task files and an empty profile. Trials run with the primary Codex agent and delegation disabled. The verifier and reference answer stay outside the solving sandbox, and credentials stay in the host inference relay.
 
 The serving grader calls the submitted API in a separate sandbox that keeps the tests and results outside the submission’s reach.
 
-Open the printed `report.md` and `report.json` for task completion, new behavior (F2P), preserved behavior (P2P), median time, and reported usage. The runner grades timed-out workspaces after execution stops and counts them as incomplete. It records infrastructure failures separately and marks missing telemetry `N/A`. Inspect traces in `.evals/runs/` for evidence that the agent used the skill.
+Open `report.md` and `report.json` in the printed run directory for task completion, new behavior (F2P), preserved behavior (P2P), median time, and reported usage. A baseline run reports one setup. A comparison reports both setups and their differences when the results are comparable. The runner grades timed-out workspaces after execution stops and counts them as incomplete. It records infrastructure failures separately and marks missing telemetry `N/A`. Inspect traces in `.evals/runs/` for evidence that the agent used the skill.
 
 A submission that fails to import fails its declared checks. API exceptions fail the affected checks. Verifier collection and sandbox startup errors count as infrastructure failures.
 
 ## Extend a measured setup
 
+The isolated endpoint runner can reuse compatible results with `--baseline`. Supply the new skill with `--change skill` or `--skill` and pass the saved run's `baseline/` directory to reuse a baseline measurement.
+
 ```bash
 harness-lab eval --harness codex --task serving --skill ./next-candidate \
-  --baseline .evals/runs/eval-EXAMPLE/candidate \
+  --baseline .evals/runs/eval-EXAMPLE/baseline \
   --repeats 3 --model YOUR_EXACT_MODEL_ID
 ```
 
-An arm directory selects that measured setup. A comparison directory selects its candidate arm. The next candidate preserves the saved release and skills, then adds the new skill. Reuse requires matching task inputs, harness version, model and backend identity, execution driver, and grader. `--agent-version` pins the expected Codex version. `--grader-python` selects an interpreter with `pytest==9.1.0`.
+Pass the `candidate/` directory or the comparison directory itself to build on a previous candidate. The next candidate preserves the saved release and skills, then adds the new skill. Reuse requires matching task inputs, harness version, model and backend identity, execution driver, and grader. `--agent-version` pins the expected Codex version. `--grader-python` selects an interpreter with `pytest==9.1.0`.
 
 ## Add your own task
 

@@ -1,6 +1,6 @@
 # Harness Lab
 
-Harness Lab installs versioned project setups for Codex, Claude Code, OpenCode, and Hermes. Compare your current Codex setup with a proposed skill or instruction change to see where it helps and where it introduces regressions.
+Harness Lab installs versioned project setups for Codex, Claude Code, OpenCode, and Hermes. Measure your current Codex setup or compare it with a proposed skill or instruction change.
 
 Evaluations measure and explain agent performance. You supply the configurations and decide what to change or adopt. Repeats hold those configurations fixed, and results never drive automatic optimization. Everyday agent sessions work independently of Harness Lab.
 
@@ -73,19 +73,28 @@ harness-lab uninstall codex
 
 Uninstall uses the selected harness’s receipt to remove its unchanged installed files and guidance. It keeps existing files and reports files with local edits. For an older installation with the shared `.harness-lab/setup.json` receipt, follow the [legacy uninstall instructions](setups/README.md#previous-setups) before installing the current setup.
 
-### Evaluate a setup change
+### Evaluate a setup
 
-Run `codex login` once and choose **Sign in with ChatGPT**. From the project whose setup you want to measure, run the comparison with a model your Codex account supports.
+Run `codex login` once and choose **Sign in with ChatGPT**. From the project whose setup you want to measure, run a native baseline with a model your Codex account supports. If you have configured the isolated endpoint runner, unset `HARNESS_LAB_INFERENCE_URL` first.
 
 ```sh
-harness-lab eval --harness codex --task implement --perspective ml \
+harness-lab eval --harness codex --task release-verification --repeats 3 \
+  --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
+```
+
+Supply a skill to compare it with your current setup on the same benchmark.
+
+```sh
+harness-lab eval --harness codex --task release-verification \
   --change skill ./verification-methodology --repeats 3 \
   --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
 ```
 
-Each attempt starts with fresh task files and your normal Codex profile and project context. The candidate attempts also load the specified skill. The Markdown report lists observed configuration, correctness, preservation, wall time, and available token counts. It goes in the current directory. Use `--output FILE` to choose a destination. [Benchmark guide](benchmarks/README.md) · [Report template](src/harness_lab/report-template.md)
+`--repeats 3` runs three attempts per problem with the current setup, plus three with the supplied change when comparing. Each attempt starts with fresh task files and your normal Codex profile and project context.
 
-The ML implementation suite runs three Oracle MLOps-Bench problems and shows the results for each problem in one report. With three repeats, it runs nine baseline and nine candidate attempts. Grading the suite requires Linux and bubblewrap. Use `--task release-verification` without `--perspective` for a single data-only benchmark.
+The runner prints the Markdown report path and the path to the adjacent `<report>.attempts.json` records. Use `--output FILE` to choose where to save the report. [Benchmark guide](benchmarks/README.md) · [Report template](src/harness_lab/report-template.md)
+
+Use `--task implement --perspective ml` for the three-problem Oracle MLOps-Bench suite. A comparison with three repeats runs nine baseline and nine candidate attempts. Grading the suite requires Linux and bubblewrap.
 
 To test a full replacement of the project’s `AGENTS.md`, use `--change instructions ./candidate.md`. This uses a temporary file mount on Linux with bubblewrap. The report shows the file diff and whether the rendered instructions contained the selected text.
 

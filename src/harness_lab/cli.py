@@ -13,7 +13,7 @@ def main(argv=None):
     if argv and argv[0] == "eval":
         from .evaluation import main as eval_main
         return eval_main(argv[1:])
-    parser = argparse.ArgumentParser(prog="harness-lab", description="Manage published agent setup and evaluate changes.")
+    parser = argparse.ArgumentParser(prog="harness-lab", description="Manage published agent setups and run evaluations.")
     parser.add_argument("--version", action="version", version=f"harness-lab {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     setup = commands.add_parser("setup", help="Apply the pinned project-local setup.")
@@ -22,7 +22,7 @@ def main(argv=None):
         command.add_argument("harness", choices=HARNESSES)
         command.add_argument("--project", type=Path, default=Path.cwd())
     uninstall.add_argument("--legacy", action="store_true", help="Use the pre-isolation setup receipt.")
-    commands.add_parser("eval", help="Prepare, run, and compare evaluations.")
+    commands.add_parser("eval", help="Measure a Codex baseline or compare a supplied change.")
     args = parser.parse_args(argv)
     try:
         if args.command == "uninstall":
