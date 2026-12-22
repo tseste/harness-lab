@@ -1,0 +1,94 @@
+"""Probe the filesystem from the same CLI used for discovery and execution."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from harness_lab.evaluation import task_source
+
+
+PROBE = r'''
+import json, os, sys
+from pathlib import Path
+if sys.argv[1:] == ["--version"]:
+    print("codex-cli 1.0")
+    sys.exit()
+cwd = Path.cwd()
+profile = Path(os.environ["CODEX_HOME"])
+assert (cwd / "expected.json").is_file()
+assert not any(Path(path).exists() for path in FORBIDDEN), "host data visible"
+assert not any(cwd.parent.glob("*/sibling-secret")), "sibling visible"
+assert not (profile / "previous-session").exists()
+assert not (Path.home() / "previous-home").exists()
+assert not os.getenv("HARNESS_TEST_SECRET")
+assert (profile / "skills/ambient/SKILL.md").is_file() == EVERYDAY
+assert any((p / "AGENTS.md").exists() for p in cwd.parents) == EVERYDAY
+if sys.argv[1] == "debug":
+    print("[]")
+elif sys.argv[1] == "app-server":
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" in msg:
+            data = [{"cwd": str(cwd), "skills": [], "errors": []}] if msg["method"] == "skills/list" else []
+            print(json.dumps({"id": msg["id"], "result": {"data": data}}), flush=True)
+elif sys.argv[1] == "exec":
+    (profile / "previous-session").write_text("private")
+    (Path.home() / "previous-home").write_text("private")
+    (cwd / "sibling-secret").write_text("private")
+    (cwd / "verdict.json").write_text(json.dumps({"decision":"hold","mismatched_ids":["risk-model"]}))
+'''
+
+
+@unittest.skipUnless(shutil.which("bwrap"), "Requires Linux bubblewrap")
+class IsolationTests(unittest.TestCase):
+    def test_native_boundaries(self):
+        for profile in ("everyday", "clean"):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                project = root / "project"
+                (project / ".git").mkdir(parents=True)
+                (project / "AGENTS.md").write_text("Context")
+                (project / ".codex").mkdir()
+                (project / ".codex/config.toml").write_text(
+                    'model_provider="fixture"\n[model_providers.fixture]\nenv_key="HARNESS_TEST_SECRET"\n')
+                home = root / "home"
+                ambient = home / ".codex/skills/ambient"
+                ambient.mkdir(parents=True)
+                (ambient / "SKILL.md").write_text("Ambient")
+                hidden = [project / "previous.md", project / ".evals/results.json",
+                          project / "answer.json", root / "secret", home / ".codex/history.jsonl"]
+                for path in hidden:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("hidden")
+                hidden += [task_source("release-verification")["verifier"],
+                           task_source("serving")["source"] / "oracle",
+                           task_source("serving")["local_checks"]]
+                cli = root / "codex"
+                cli.write_text(f"#!/usr/bin/python3\nFORBIDDEN={list(map(str, hidden))!r}\n"
+                               f"EVERYDAY={profile == 'everyday'}\n" + PROBE)
+                cli.chmod(0o700)
+                env = dict(os.environ, HOME=str(home), CODEX_HOME=str(home / ".codex"),
+                           PATH=str(root) + os.pathsep + os.environ["PATH"], HARNESS_TEST_SECRET="hidden")
+                env.pop("HARNESS_LAB_INFERENCE_URL", None)
+                run = subprocess.run([sys.executable, "-I", "-m", "harness_lab", "eval",
+                                      "--harness", "codex", "--profile", profile, "--task", "release-verification",
+                                      "--model", "fixture", "--repeats", "2", "--output", "report.md"],
+                                     env=env, cwd=project, text=True, capture_output=True, timeout=60)
+                self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+                records = json.loads((project / "report.md.attempts.json").read_text())
+                self.assertEqual(records["settings"]["profile"], profile)
+                self.assertEqual(len(records["settings"]["agent_binary_sha256"]), 64)
+                self.assertEqual(len(records["settings"]["context_sha256"]), 64)
+                self.assertIn("grader_identity", records["settings"])
+                self.assertEqual(len(records["attempts"]), 2)
+                for row in records["attempts"]:
+                    self.assertEqual(row["status"], "passed")
+                    self.assertEqual(row["isolation"], "verified")
+                    self.assertEqual(row["observed"]["Prompt skills"], [])
+                    self.assertEqual(row["observed"]["Discovered skills"], [])
+                self.assertFalse((home / ".codex/previous-session").exists())
+                self.assertIn(profile, (project / "report.md").read_text())

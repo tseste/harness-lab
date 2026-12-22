@@ -127,12 +127,15 @@ pathlib.Path('/workspace/proof').write_text('isolated')
             hidden = package / 'data/benchmarks'
             hidden.mkdir(parents=True)
             (hidden / 'reference-secret').write_text('oracle')
+            (package / 'local_checks').mkdir()
+            (package / 'local_checks/serving.py').write_text('private')
             runtime_target = '/usr/local/lib/python3.13'
             with patch('harness_lab.execution.__file__', str(package / 'execution.py')):
                 command = sandbox_command(workspace=workspace, profile=profile,
                                           readonly_mounts={runtime_target: package})
             subprocess.run(command + ['/usr/bin/python3', '-c',
-                           f"from pathlib import Path; assert not list(Path('{runtime_target}/data/benchmarks').iterdir())"],
+                           f"from pathlib import Path; assert not list(Path('{runtime_target}/data/benchmarks').iterdir()); "
+                           f"assert not Path('{runtime_target}/local_checks/serving.py').exists()"],
                            check=True)
 
     @unittest.skipUnless(shutil.which('bwrap') and shutil.which('codex'), 'CLI and bubblewrap required')
@@ -205,6 +208,11 @@ pathlib.Path('/workspace/proof').write_text('isolated')
                 self.assertEqual((root / 'workspace/fixture-proof').read_text(), 'isolated')
                 self.assertEqual((root / 'output/agent-output.md').read_text().strip(), 'fixture response')
                 self.assertEqual(requests[0]['model'], 'fixture-model')
+                self.assertEqual(result['profile'], 'clean')
+                self.assertEqual(result['isolation'], 'verified')
+                self.assertIn({'name': 'trial-skill', 'path': '/workspace/.agents/skills/trial-skill/SKILL.md'},
+                              result['prompt_skills'])
+                self.assertNotIn('CANDIDATE_SKILL_MARKER', json.dumps(result))
                 self.assertIn('trial-skill', json.dumps(requests))
                 self.assertIn('Trial fixture skill.', json.dumps(requests))
                 self.assertNotIn('CANDIDATE_SKILL_MARKER', json.dumps(requests))

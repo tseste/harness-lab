@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -18,6 +20,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 
+from .exposure import comparison_warning, observed_skill_changes, skill_name
 from .grading import GROUP_TIMEOUT_SECONDS, ORACLE_APIS, TRUSTED_OVERHEAD_SECONDS
 from .setup_layout import PROJECT_LAYOUT
 
@@ -34,7 +37,7 @@ LOCAL_CHECKS = {
     "feature-parity-rpc-v1": Path(__file__).with_name("local_checks") / "feature_parity.py",
     "monitoring-rpc-v1": Path(__file__).with_name("local_checks") / "monitoring_regression.py",
 }
-IDENTITY_KEYS = ("harness", "model", "reasoning_effort", "backend", "timeout_seconds", "agent_version",
+IDENTITY_KEYS = ("harness", "model", "reasoning_effort", "backend", "profile", "repeats", "timeout_seconds", "agent_version",
                  "agent_binary_sha256", "inference_identity", "grader_identity", "execution_sha256")
 SOURCE_DATA = Path(__file__).resolve().parents[2] / "benchmarks"
 DATA = SOURCE_DATA if SOURCE_DATA.is_dir() else Path(__file__).parent / "data" / "benchmarks"
@@ -72,8 +75,11 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def copy_input(source: Path, destination: Path):
-    expected = inventory(source)
+def copy_input(source: Path, destination: Path, *, expected=None):
+    observed = inventory(source)
+    if expected is not None and observed != expected:
+        raise ValueError(f"Declared input changed: {source}")
+    expected = observed
     shutil.copytree(source, destination, ignore=shutil.ignore_patterns(*IGNORED))
     if inventory(destination) != expected:
         raise ValueError(f"Input changed while copying: {source}")
@@ -116,18 +122,46 @@ def task_source(value: str):
             "local_checks": local_checks}
 
 
+def freeze_task(task, destination: Path, *, preserve_source=False):
+    if preserve_source:
+        # Preserve the endpoint artifact layout and upstream benchmark provenance.
+        copy_input(task["source"], destination)
+        frozen = task_source(str(destination))
+        if frozen["inputs"] != task["inputs"] or frozen["provenance"] != task["provenance"]:
+            raise ValueError("Declared task inputs changed while freezing the task")
+        workspace, verifier = frozen["workspace"], frozen["verifier"]
+    else:
+        workspace, verifier = destination / "workspace", destination / "verifier"
+        copy_input(task["workspace"], workspace, expected=task["inputs"]["workspace"])
+        copy_input(task["verifier"], verifier, expected=task["inputs"]["verifier"])
+    local_checks = None
+    if task["local_checks"] is not None:
+        if preserve_source:
+            local_checks = destination.parent / "local_checks.py"
+        else:
+            local_checks = destination / "local_checks.py"
+        shutil.copy2(task["local_checks"], local_checks)
+        if hashlib.sha256(local_checks.read_bytes()).hexdigest() != task["inputs"]["local_checks_sha256"]:
+            raise ValueError("Local checks changed while freezing the task")
+    return {**task, "workspace": workspace, "verifier": verifier, "local_checks": local_checks}
+
+
 def materialize_trial(trial: Path, task, harness: str, skill: Path | None,
-                      inherited_setup: Path | None = None, published_setup=None):
+                      inherited_setup: Path | None = None, published_setup=None, *,
+                      skill_inputs=None, setup_inputs=None):
     """The setup call is shared with `harness-lab setup`, including release pins."""
-    from .setup import apply_setup
+    from .setup import _safe_destination, apply_setup
     trial.mkdir(parents=True)
     workspace, profile = trial / "workspace", trial / "profile"
-    copy_input(task["workspace"], workspace)
+    copy_input(task["workspace"], workspace, expected=task["inputs"]["workspace"])
     profile.mkdir()
     if inherited_setup:
         # A saved measured setup can include previously accepted candidate skills.
         # Restore its frozen bytes instead of applying today's published release.
-        for entry in inventory(inherited_setup):
+        overlay = inventory(inherited_setup)
+        if setup_inputs is not None and overlay != setup_inputs:
+            raise ValueError("Inherited setup changed after it was selected")
+        for entry in overlay:
             target = workspace / entry["path"]
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(inherited_setup / entry["path"], target)
@@ -135,11 +169,16 @@ def materialize_trial(trial: Path, task, harness: str, skill: Path | None,
     else:
         published = apply_setup(workspace, harness)
     if skill:
-        target = workspace / published["skill_directory"] / skill.name
+        relative = Path(published["skill_directory"]) / skill.name / "SKILL.md"
+        target = _safe_destination(workspace, relative.as_posix()).parent
         if target.exists():
             raise ValueError(f"Candidate replaces a published skill: {skill.name}")
-        copy_input(skill, target)
+        copy_input(skill, target, expected=skill_inputs)
     declared = inventory(workspace)
+    if inherited_setup:
+        by_path = {entry["path"]: entry for entry in declared}
+        if any(by_path.get(entry["path"]) != entry for entry in overlay):
+            raise ValueError("Inherited setup changed while copying")
     write_json(trial / "inputs.json", {"published_setup": published, "workspace": declared,
                                        "profile": inventory(profile)})
     return workspace, profile, published
@@ -225,6 +264,8 @@ def score_trial(row, task, trial, started, workspace, output, python, runtime, g
     row.update(task=task["name"], trial=trial, tests=None, execution_status=row["status"])
     if row["status"] in {"completed", "timeout"}:
         try:
+            if inventory(task["verifier"]) != task["inputs"]["verifier"]:
+                raise ValueError("Verifier changed after the task was loaded")
             options = {}
             local_checks = task.get("local_checks")
             if local_checks is not None:
@@ -246,8 +287,37 @@ def score_trial(row, task, trial, started, workspace, output, python, runtime, g
     return row
 
 
-def execute_arm(arm: Path, task, settings, skill, python, runtime,
-                inherited_setup: Path | None = None, published_setup=None):
+def endpoint_skill_exposure(row, metadata, selection, *, candidate=False):
+    name, expected_digest = selection
+    result = {"name": name, "status": "unknown", "matches": [], "invocation": "unknown"}
+    catalog = row.get("prompt_skills")
+    if catalog is None:
+        return result
+    sandbox_workspace = Path("/workspace")
+    files = {entry["path"]: entry["sha256"] for entry in (
+        metadata["task_inputs"]["workspace"] + metadata["setup"]["files"])}
+    matches = result["matches"]
+    for entry in catalog:
+        if entry["name"] != name:
+            continue
+        path = Path(entry["path"]) if entry["path"] is not None else None
+        relative = (path.relative_to(sandbox_workspace).as_posix()
+                    if path is not None and path.is_relative_to(sandbox_workspace) else None)
+        matches.append({"name": name, "path": f"./{relative}" if relative is not None else entry["path"],
+                        "scope": "workspace" if relative is not None else "unknown", "sha256": files.get(relative)})
+    if len(matches) > 1:
+        result["status"] = "duplicate"
+    elif not matches:
+        result["status"] = "missing"
+    elif matches[0]["sha256"] is not None:
+        expected_path = ("./" + (Path(metadata["published_setup"]["skill_directory"])
+                                 / metadata["candidate"]["name"] / "SKILL.md").as_posix() if candidate else None)
+        matches_candidate = (matches[0]["path"] == expected_path and matches[0]["sha256"] == expected_digest)
+        result["status"] = "available" if not candidate or matches_candidate else "mismatch"
+    return result
+
+
+def prepare_endpoint_arm(arm, task, settings, skill, python, runtime, *, selection=None, skill_inputs=None):
     from .execution import execute_trial
     from .setup import _safe_destination
 
@@ -255,15 +325,23 @@ def execute_arm(arm: Path, task, settings, skill, python, runtime,
     rows = []
     metadata = {"schema": SCHEMA, "settings": settings, "task": task["name"],
                 "task_inputs": task["inputs"], "benchmark": task["provenance"],
-                "candidate": {"name": skill.name, "files": inventory(skill)} if skill else None,
+                "candidate": {"name": skill.name, "files": skill_inputs,
+                              "skill_name": selection[0], "skill_sha256": selection[1]} if skill else None,
                 "created_at": datetime.now(timezone.utc).isoformat()}
     write_json(arm / "run.json", metadata)
-    for repeat in range(settings["repeats"]):
+    original = {entry["path"]: entry for entry in task["inputs"]["workspace"]}
+
+    def attempt(repeat, *, inherited_setup=None, published_setup=None, setup_inputs=None, sequence=None):
+        if inherited_setup is None and skill is None and "setup" in metadata:
+            inherited_setup = arm / "setup"
+            published_setup = metadata["published_setup"]
+            setup_inputs = metadata["setup"]["files"]
         trial = arm / f"trial-{repeat + 1:03d}"
         workspace, profile, setup = materialize_trial(trial, task, settings["harness"], skill,
-                                                     inherited_setup, published_setup)
-        original = {entry["path"]: entry for entry in task["inputs"]["workspace"]}
-        overlay = [entry for entry in inventory(workspace) if original.get(entry["path"]) != entry]
+                                                     inherited_setup, published_setup,
+                                                     skill_inputs=skill_inputs, setup_inputs=setup_inputs)
+        declared = inventory(workspace)
+        overlay = [entry for entry in declared if original.get(entry["path"]) != entry]
         if "setup" not in metadata:
             frozen = arm / "setup"
             frozen.mkdir()
@@ -271,11 +349,13 @@ def execute_arm(arm: Path, task, settings, skill, python, runtime,
                 target = frozen / entry["path"]
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(workspace / entry["path"], target)
-            metadata["setup"] = {"files": inventory(frozen), "sha256": fingerprint(overlay)}
-            metadata["declared_skills"] = [entry for entry in inventory(workspace)
+            if inventory(frozen) != overlay:
+                raise ValueError("Setup changed while freezing the measured arm")
+            metadata["setup"] = {"files": overlay, "sha256": fingerprint(overlay)}
+            metadata["declared_skills"] = [entry for entry in declared
                                            if "/skills/" in entry["path"] and entry["path"].endswith("/SKILL.md")]
         elif metadata["setup"]["files"] != overlay or metadata["published_setup"] != setup:
-            raise ValueError("Setup changed between trials; frozen measured arms must use identical inputs")
+            raise ValueError("Setup changed between trials. Frozen measured arms require identical inputs")
         metadata["published_setup"] = setup
         write_json(arm / "run.json", metadata)
         started = time.monotonic()
@@ -291,10 +371,16 @@ def execute_arm(arm: Path, task, settings, skill, python, runtime,
                 if not isinstance(developer_instructions, str):
                     raise ValueError(f"Published Codex developer instructions are missing from {codex_config}.")
             row = execute_trial(workspace=workspace, prompt=task["prompt"], profile=profile,
-                                output=trial / "agent", settings=settings,
+                                output=trial / "agent", settings=deepcopy(settings),
                                 developer_instructions=developer_instructions)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             row = {"status": "error", "error": str(error)}
+        row.setdefault("profile", settings.get("profile", "clean"))
+        row.setdefault("isolation", "exploratory")
+        if sequence is not None:
+            row["sequence"] = sequence
+        if selection is not None:
+            row["skill_exposure"] = endpoint_skill_exposure(row, metadata, selection, candidate=skill is not None)
         score_trial(row, task, trial.name, started, workspace, trial / "verifier", python, runtime, grade)
         try:
             row["artifacts"] = inventory(trial / "agent") if (trial / "agent").is_dir() else []
@@ -304,7 +390,58 @@ def execute_arm(arm: Path, task, settings, skill, python, runtime,
         write_json(trial / "result.json", row)
         rows.append(row)
         write_json(arm / "results.json", rows)
+
+    return metadata, rows, attempt
+
+
+def execute_arm(arm: Path, task, settings, skill, python, runtime,
+                inherited_setup: Path | None = None, published_setup=None):
+    settings = {"profile": "clean", **settings}
+    skill_inputs = inventory(skill) if skill is not None else None
+    selection = endpoint_skill_selection(skill, skill_inputs) if skill is not None else None
+    setup_inputs = inventory(inherited_setup) if inherited_setup is not None else None
+    metadata, rows, attempt = prepare_endpoint_arm(arm, task, settings, skill, python, runtime,
+                                                   selection=selection, skill_inputs=skill_inputs)
+    for repeat in range(settings["repeats"]):
+        attempt(repeat, inherited_setup=inherited_setup, published_setup=published_setup, setup_inputs=setup_inputs)
     return metadata, rows
+
+
+def endpoint_skill_selection(skill, skill_inputs):
+    digest = next((entry["sha256"] for entry in skill_inputs if entry["path"] == "SKILL.md"), None)
+    if digest is None:
+        raise ValueError(f"Declared skill is missing SKILL.md: {skill}")
+    return skill_name(skill / "SKILL.md"), digest
+
+
+def execute_comparison(run, task, settings, skill, skill_inputs, python, runtime, saved):
+    selection = endpoint_skill_selection(skill, skill_inputs)
+    candidate_meta, candidate_rows, candidate_attempt = prepare_endpoint_arm(
+        run / "candidate", task, settings, skill, python, runtime, selection=selection, skill_inputs=skill_inputs)
+    if saved:
+        base, baseline_meta, baseline_rows = saved
+        baseline_rows = [{**row, "skill_exposure": endpoint_skill_exposure(row, baseline_meta, selection)}
+                         for row in baseline_rows]
+    else:
+        base = run / "baseline"
+        baseline_meta, baseline_rows, baseline_attempt = prepare_endpoint_arm(
+            base, task, settings, None, python, runtime, selection=selection)
+
+    def attempt_candidate(repeat, sequence):
+        candidate_attempt(repeat, inherited_setup=base / "setup", published_setup=baseline_meta["published_setup"],
+                          setup_inputs=baseline_meta["setup"]["files"], sequence=sequence)
+
+    for repeat in range(settings["repeats"]):
+        if saved:
+            attempt_candidate(repeat, repeat + 1)
+        elif repeat % 2 == 0:
+            baseline_attempt(repeat, sequence=2 * repeat + 1)
+            attempt_candidate(repeat, 2 * repeat + 2)
+        else:
+            attempt_candidate(repeat, 2 * repeat + 1)
+            baseline_attempt(repeat, sequence=2 * repeat + 2)
+    render_report(run, base, baseline_meta, baseline_rows, candidate_meta, candidate_rows)
+    return baseline_rows + candidate_rows
 
 
 def load_baseline(path: Path, task, settings):
@@ -461,12 +598,14 @@ def render_baseline(run: Path, metadata, rows):
              "N/A indicates unavailable measurements.", "",
              "## Provenance", "",
              f"- Harness `{settings['harness']}`, backend `{settings['backend']}`, CLI version `{settings['agent_version']}`.",
+             f"- Profile `{settings['profile']}`.",
              f"- Reasoning effort `{settings['reasoning_effort']}` and timeout {settings['timeout_seconds']} seconds.",
              f"- Task input fingerprint `{task_fingerprint}`.",
              f"- Published setup `{setup_release}`.",
              f"- Run directory `{run}` contains `baseline/run.json` and `baseline/results.json`.", "",
              f"## Attempts ({len(rows)})", "",
-             "| Attempt | Outcome | Execution status | Evidence relative to run directory |", "|---|---|---|---|"]
+             "| Attempt | Outcome | Execution status | Isolation | Evidence relative to run directory |",
+             "|---|---|---|---|---|"]
     attempts = []
     for row in rows:
         trial = Path("baseline") / row["trial"]
@@ -476,9 +615,9 @@ def render_baseline(run: Path, metadata, rows):
                 evidence[directory] = (trial / directory).as_posix()
         execution_status = row["execution_status"]
         attempts.append({"trial": row["trial"], "status": row["status"],
-                         "execution_status": execution_status, "evidence": evidence})
+                         "execution_status": execution_status, "isolation": row["isolation"], "evidence": evidence})
         paths = ", ".join(f"`{path}`" for path in evidence.values())
-        lines.append(f"| {row['trial']} | {row['status']} | {execution_status} | {paths} |")
+        lines.append(f"| {row['trial']} | {row['status']} | {execution_status} | {row['isolation']} | {paths} |")
 
     (run / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     write_json(run / "report.json", {"schema": SCHEMA, "task": metadata["task"], "settings": settings,
@@ -489,7 +628,12 @@ def render_baseline(run: Path, metadata, rows):
 
 def render_report(run: Path, baseline_path: Path, before_meta, before, after_meta, after):
     a, b, matched, decision = compare_results(before, after)
-    metrics, changes = comparison_table(a, b, matched)
+    has_skill = bool(after_meta.get("candidate"))
+    warning = comparison_warning(before, after, change_type="skill") if has_skill else None
+    observed_changes = observed_skill_changes(before, after) if has_skill else []
+    if warning:
+        decision = f"Exploratory results. {warning} Skill attribution and deltas are unavailable."
+    metrics, changes = comparison_table(a, b, matched and not warning)
     candidate_name = after_meta.get("candidate", {}).get("name", "candidate")
     baseline_name = (before_meta.get("candidate") or {}).get("name", "published setup")
     lines = ["# Harness Lab measured comparison", "", decision, "",
@@ -510,12 +654,29 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
         skills = [entry["path"] for entry in metadata.get("declared_skills", metadata.get("setup", {}).get("files", []))
                   if "/skills/" in entry["path"] and entry["path"].endswith("/SKILL.md")]
         lines += [f"{label} declared skill files: " + (", ".join(f"`{p}`" for p in skills) or "none") + ".", ""]
-    lines += ["Declared skill files show what was materialized, not proof that the agent read or invoked a skill. "
-              "Consult the native event traces for that evidence. Relative changes are retained without display rounding in `report.json`.", ""]
+    if has_skill:
+        lines += ["| Attempt | Baseline profile | Baseline isolation | Baseline discovery | Candidate profile | "
+                  "Candidate isolation | Candidate discovery | Observed skill change |", "|---|---|---|---|---|---|---|---|"]
+        for i, (baseline_trial, candidate_trial) in enumerate(zip_longest(before, after, fillvalue={})):
+            trial = baseline_trial.get("trial") or candidate_trial.get("trial") or str(i + 1)
+            cells = [trial]
+            for row in (baseline_trial, candidate_trial):
+                cells.extend([row.get("profile", "unknown"), row.get("isolation", "unknown"),
+                              row.get("skill_exposure", {}).get("status", "unknown")])
+            cells.append(observed_changes[i] if i < len(observed_changes) else "unverified")
+            lines.append("| " + " | ".join(cells) + " |")
+        lines += [""]
+    lines += ["Skill discovery reflects the first inference request. Invocation evidence is unavailable. "
+              "Relative changes are retained without display rounding in `report.json`.", ""]
     (run / "report.md").write_text("\n".join(lines), encoding="utf-8")
-    write_json(run / "report.json", {"schema": SCHEMA, "decision": decision, "baseline": str(baseline_path),
-                                     "before": a, "after": b, "matched_coverage": matched,
-                                     "relative_changes": changes})
+    report = {"schema": SCHEMA, "decision": decision, "baseline": str(baseline_path),
+              "before": a, "after": b, "matched_coverage": matched, "relative_changes": changes}
+    if has_skill:
+        report["comparison_warning"] = warning
+        report["observed_skill_changes"] = observed_changes
+        report["skill_exposure"] = {label: [row.get("skill_exposure") for row in rows]
+                                    for label, rows in (("baseline", before), ("candidate", after))}
+    write_json(run / "report.json", report)
 
 
 def main(argv=None):
@@ -534,6 +695,8 @@ def main(argv=None):
     parser.add_argument("--model", required=True, help="Exact provider model ID (recorded in every trial)")
     parser.add_argument("--model-fingerprint", help="Trusted model artifact hash or immutable provider revision")
     parser.add_argument("--agent-version", help="Require this exact installed Codex version")
+    parser.add_argument("--profile", choices=("everyday", "clean"),
+                        help="Codex profile (defaults to everyday for native runs and clean for endpoint runs)")
     parser.add_argument("--reasoning-effort", choices=("minimal", "low", "medium", "high", "xhigh"), default="high")
     parser.add_argument("--timeout-seconds", type=int, default=600)
     parser.add_argument("--output", type=Path, help="Markdown report file (defaults to the current directory)")
@@ -543,7 +706,7 @@ def main(argv=None):
     try:
         if args.repeats < 1 or args.timeout_seconds < 1:
             raise ValueError("--repeats and --timeout-seconds must be positive")
-        change_type, source = (None, None)
+        change_type, source, skill_inputs = None, None, None
         if args.change:
             change_type, source = args.change
         elif args.skill:
@@ -555,13 +718,16 @@ def main(argv=None):
             if change_type == "skill":
                 if not (source / "SKILL.md").is_file():
                     raise ValueError("A skill change requires a directory containing SKILL.md")
-                inventory(source)
+                skill_inputs = inventory(source)
             elif change_type == "instructions":
                 if not source.is_file():
                     raise ValueError("An instructions change requires a replacement Markdown file")
             else:
                 raise ValueError(f"Unknown change type {change_type!r}. Choose skill or instructions.")
         endpoint = os.environ.get("HARNESS_LAB_INFERENCE_URL")
+        profile = args.profile or ("clean" if endpoint else "everyday")
+        if endpoint and profile != "clean":
+            raise ValueError("The endpoint runner requires --profile clean")
         if endpoint and change_type == "instructions":
             raise ValueError("Instruction replacement uses the native Codex runner. Unset HARNESS_LAB_INFERENCE_URL.")
         suite = None
@@ -584,7 +750,9 @@ def main(argv=None):
         if args.agent_version and args.agent_version != version:
             raise ValueError(f"Installed Codex {version} differs from --agent-version {args.agent_version}")
         settings = {"harness": args.harness, "model": args.model, "reasoning_effort": args.reasoning_effort,
-                    "repeats": args.repeats, "timeout_seconds": args.timeout_seconds, "agent_version": version}
+                    "repeats": args.repeats, "timeout_seconds": args.timeout_seconds, "agent_version": version,
+                    "profile": profile,
+                    "agent_binary_sha256": hashlib.sha256(Path(binary).resolve().read_bytes()).hexdigest()}
         output = args.output.expanduser().resolve() if args.output else None
         if output and output.is_dir():
             raise ValueError("--output expects a report file path")
@@ -602,13 +770,13 @@ def main(argv=None):
                 or parsed.password or parsed.query or parsed.fragment):
             raise ValueError("Inference endpoint must be an HTTP(S) base URL without credentials or query")
         settings.update({"backend": "isolated-codex",
-                    "agent_binary_sha256": hashlib.sha256(Path(binary).resolve().read_bytes()).hexdigest(),
                     "inference_identity": {"endpoint": endpoint,
                                            "model_artifact": args.model_fingerprint or os.environ.get("HARNESS_LAB_MODEL_ARTIFACT")},
                     "grader_identity": {**{key: runtime[key] for key in ("python_sha256", "python_version", "packages")},
                                         "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                                         "grading_sha256": hashlib.sha256(Path(__file__).with_name("grading.py").read_bytes()).hexdigest()},
-                    "execution_sha256": hashlib.sha256((Path(__file__).parent / "execution.py").read_bytes()).hexdigest()})
+                    "execution_sha256": fingerprint({name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+                                                     for name in ("execution.py", "exposure.py")})})
         saved = load_baseline(args.baseline.resolve(), task, settings) if args.baseline else None
         runs = args.work.expanduser().resolve() / "runs"
         runs.mkdir(parents=True, exist_ok=True)
@@ -618,25 +786,14 @@ def main(argv=None):
         frozen_skill = None
         if source is not None:
             frozen_skill = run / "inputs" / "skill" / source.name
-            copy_input(source, frozen_skill)
+            copy_input(source, frozen_skill, expected=skill_inputs)
         frozen_task = run / "inputs" / "task"
-        copy_input(task["source"], frozen_task)
-        task_name = task["name"]
-        task = task_source(str(frozen_task))
-        task["name"] = task_name
-        if saved:
-            base, before_meta, before = saved
-        else:
-            base = run / "baseline"
-            before_meta, before = execute_arm(base, task, settings, None, python, runtime)
-        rows = before
+        task = freeze_task(task, frozen_task, preserve_source=True)
         if frozen_skill is None:
-            render_baseline(run, before_meta, before)
+            baseline_meta, rows = execute_arm(run / "baseline", task, settings, None, python, runtime)
+            render_baseline(run, baseline_meta, rows)
         else:
-            after_meta, after = execute_arm(run / "candidate", task, settings, frozen_skill, python, runtime,
-                                           inherited_setup=base / "setup", published_setup=before_meta["published_setup"])
-            render_report(run, base, before_meta, before, after_meta, after)
-            rows = before + after
+            rows = execute_comparison(run, task, settings, frozen_skill, skill_inputs, python, runtime, saved)
         if output:
             output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(run / "report.md", output)

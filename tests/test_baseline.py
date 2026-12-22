@@ -1,5 +1,6 @@
 """Run the endpoint CLI against a deterministic solver and the real data grader."""
 from contextlib import redirect_stderr
+import hashlib
 import io
 import json
 import os
@@ -22,6 +23,14 @@ class BaselineTests(unittest.TestCase):
         for text in ("0/1", "1/2", "3/3", "4/7", "Infrastructure failures", "N/A"):
             self.assertIn(text, table)
         self.assertNotRegex(table.lower(), "candidate|change|delta|comparison")
+
+    def test_endpoint_never_silently_substitutes_an_everyday_profile(self):
+        stderr = io.StringIO()
+        with patch.dict(os.environ, HARNESS_LAB_INFERENCE_URL="http://localhost:9000"), \
+                redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+            evaluation.main(["--harness", "codex", "--model", "fixture", "--profile", "everyday"])
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("clean", stderr.getvalue())
 
     def test_saved_baseline_requires_a_change(self):
         stderr = io.StringIO()
@@ -100,6 +109,44 @@ class EndpointTests(unittest.TestCase):
             self.assertEqual(row["tokens"], 10)
         self.evaluate("reuse", "--baseline", str(run / "baseline"), "--change", "skill", str(self.skill))
         self.assertEqual(self.observed, [False, False, True, True])
+
+    def test_paired_order_and_unverified_exposure(self):
+        run = self.evaluate("alternating", "--repeats", "3", "--skill", str(self.skill))
+        self.assertEqual(self.observed, [False, True, True, False, False, True])
+        for arm in ("baseline", "candidate"):
+            meta = json.loads((run / arm / "run.json").read_text())
+            self.assertEqual(meta["settings"]["profile"], "clean")
+            rows = json.loads((run / arm / "results.json").read_text())
+            self.assertEqual([r["trial"] for r in rows], ["trial-001", "trial-002", "trial-003"])
+            for row in rows:
+                self.assertEqual(row["skill_exposure"]["status"], "unknown")
+                self.assertEqual(row["skill_exposure"]["invocation"], "unknown")
+        report = json.loads((run / "report.json").read_text())
+        self.assertIn("exploratory", report["decision"].lower())
+        self.assertFalse(any(value is not None for value in report["relative_changes"].values()))
+
+    def test_verified_addition_uses_discovery_and_frozen_bytes(self):
+        solve = self.solve
+        digest = hashlib.sha256((self.skill / "SKILL.md").read_bytes()).hexdigest()
+
+        def observed(**kwargs):
+            result = solve(**kwargs)
+            installed = kwargs["workspace"] / ".agents/skills/example/SKILL.md"
+            if installed.exists():
+                self.assertEqual(hashlib.sha256(installed.read_bytes()).hexdigest(), digest)
+                skills = [{"name": "example", "path": "/workspace/.agents/skills/example/SKILL.md"}]
+            else:
+                (self.skill / "SKILL.md").write_text("changed after baseline")
+                skills = []
+            return {**result, "prompt_skills": skills, "isolation": "verified", "profile": "clean"}
+
+        self.solve = observed
+        run = self.evaluate("observed", "--skill", str(self.skill))
+        row, = json.loads((run / "candidate/results.json").read_text())
+        self.assertEqual(row["skill_exposure"]["status"], "available")
+        self.assertEqual(row["skill_exposure"]["matches"][0]["sha256"], digest)
+        report = json.loads((run / "report.json").read_text())
+        self.assertNotIn("exploratory", report["decision"].lower())
 
     def test_infrastructure_error_still_writes_a_baseline(self):
         self.solve = lambda **kwargs: {"status": "error", "error": "fixture unavailable"}

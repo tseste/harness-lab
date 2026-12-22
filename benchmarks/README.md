@@ -29,6 +29,8 @@ These problems ship with the CLI. API pagination and the three Oracle cases exec
 
 ## Run an evaluation
 
+Skill discovery shows whether the configured skill was available to the agent. Reports mark invocation as unknown. Comparisons are exploratory and omit deltas when isolation is unverified or when duplicate names, missing candidate skills, or identical skill exposure prevent a distinct change from being verified.
+
 ### Native Codex
 
 Sign in with `codex login` and run the benchmark from the project you want to measure. Suites use native Codex. If you have configured the isolated endpoint runner, unset `HARNESS_LAB_INFERENCE_URL` first. Omit the change to measure just your current setup.
@@ -46,11 +48,13 @@ harness-lab eval --harness codex --task release-verification \
   --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
 ```
 
-The runner starts fresh Codex sessions in temporary task directories under your project. Codex loads your usual profile, project instructions, and permissions. The runner adds the skill only in candidate directories and alternates the order of baseline and candidate attempts. Use `--agent-version` to require an exact CLI version.
+`--profile everyday` is the native default. It freezes selected user and project configuration, instructions, and skills for the run. `--profile clean` keeps native authentication and starts without user or project context. Both profiles start each attempt with fresh task files. The runner adds the supplied skill only to candidate attempts and alternates arm order. Use `--agent-version` to require an exact CLI version.
+
+Linux with bubblewrap provides verified native filesystem isolation. Native trials retain network access. Without bubblewrap, native runs are exploratory because Codex can still access host files beyond the copied context.
 
 `--repeats` applies to each problem in each arm. The baseline example runs three attempts. The comparison runs three baseline and three candidate attempts. With `--task implement --perspective ml`, a comparison with three repeats runs 18 attempts and produces one report. A correctness regression on any problem leads to a recommendation to keep the baseline when every problem has comparable results.
 
-Use `--change instructions ./candidate.md` to test a complete replacement for the Git project root’s `AGENTS.md`. On Linux, bubblewrap presents a snapshot of the original file to baseline sessions and the replacement file to candidate sessions at the same path. The report includes the unified diff and the observed instruction text match. `--skill DIR` remains a shortcut for `--change skill DIR`.
+Use `--change instructions ./candidate.md` to test a complete replacement for the Git project root’s `AGENTS.md`. This requires the everyday profile and Linux with bubblewrap. The report includes the unified diff and the observed instruction text match. `--skill DIR` remains a shortcut for `--change skill DIR`.
 
 The runner prints the paths to the Markdown report and the JSON attempt records. The Markdown report goes in the current directory or at the file passed to `--output`. The records are saved beside it as `<report>.attempts.json`, with a unique filename if that path already exists. The report includes per-attempt results, usage, and the startup context that the installed Codex CLI exposes. Codex versions vary in the diagnostics they provide. Data-only grading uses the trusted task verifier. Tasks that execute submitted code require Linux and bubblewrap.
 
@@ -60,7 +64,7 @@ For Claude Code, OpenCode, and Hermes, use the [manual subscription walkthrough]
 
 Set `HARNESS_LAB_INFERENCE_URL` to measure a single problem through this backend. It uses the Codex CLI on Linux, bubblewrap, and a Responses-compatible endpoint.
 
-From a checkout, prefix CLI commands with `uv run --extra eval`. Run without a change to measure the same pinned setup that `harness-lab setup codex` installs.
+The endpoint runner supports only `--profile clean`, its default. Run without a change to measure the pinned setup that `harness-lab setup codex` installs. From a checkout, prefix CLI commands with `uv run --extra eval`.
 
 ```bash
 export HARNESS_LAB_INFERENCE_URL=https://api.openai.com/v1
@@ -82,7 +86,7 @@ Each trial starts with the same frozen task files and an empty profile. Trials r
 
 The serving grader calls the submitted API in a separate sandbox that keeps the tests and results outside the submission’s reach.
 
-Open `report.md` and `report.json` in the printed run directory for task completion, new behavior (F2P), preserved behavior (P2P), median time, and reported usage. A baseline run reports one setup. A comparison reports both setups and their differences when the results are comparable. The runner grades timed-out workspaces after execution stops and counts them as incomplete. It records infrastructure failures separately and marks missing telemetry `N/A`. Inspect traces in `.evals/runs/` for evidence that the agent used the skill.
+Open `report.md` and `report.json` in the printed run directory for task completion, new behavior (F2P), preserved behavior (P2P), median time, and reported usage. A baseline run reports one setup. A comparison reports both setups and their differences when the results are comparable. The runner grades timed-out workspaces after execution stops and counts them as incomplete. It records infrastructure failures separately and marks missing telemetry `N/A`.
 
 A submission that fails to import fails its declared checks. API exceptions fail the affected checks. Verifier collection and sandbox startup errors count as infrastructure failures.
 
@@ -130,7 +134,7 @@ For example, the release-verification task declares `{"mode": "data-only"}`. New
 
 ## Extend to another harness
 
-The intended design is one shared runner with a native adapter per harness. The harness owns sign-in, model selection, and inference. Harness Lab owns trial preparation, grading, and reporting. Native comparisons use the existing user and project configuration as the baseline.
+The intended design is one shared runner with a native adapter per harness. The harness owns sign-in, model selection, and inference. Harness Lab owns trial preparation, grading, and reporting.
 
 The parser and preflight select the Codex backend, and the native runner handles Codex execution and configuration observations. Keep task loading, suite selection, and grading shared when adding a harness. [CLI and grading](../src/harness_lab/evaluation.py) · [Native runner](../src/harness_lab/native.py)
 

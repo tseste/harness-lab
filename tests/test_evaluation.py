@@ -57,7 +57,7 @@ class EvaluationTests(unittest.TestCase):
             task = task_source("serving")
             settings = {"harness": "codex", "model": "pinned-model", "backend": "isolated-codex",
                         "reasoning_effort": "high", "timeout_seconds": 600, "agent_version": "test", "repeats": 1}
-            settings.update(agent_binary_sha256="test", inference_identity={"endpoint": "mock"},
+            settings.update(profile="clean", agent_binary_sha256="test", inference_identity={"endpoint": "mock"},
                             grader_identity={"pytest": "mock"}, execution_sha256="test")
             meta = {"schema": 1, "settings": settings, "task_inputs": task["inputs"], "candidate": {"name": "accepted"}}
             overlay = candidate / "setup"
@@ -73,6 +73,9 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             with self.assertRaisesRegex(ValueError, "model"):
                 load_baseline(root, task, {**settings, "model": "different"})
+            for key, value in (("profile", "everyday"), ("repeats", 2)):
+                with self.assertRaisesRegex(ValueError, key):
+                    load_baseline(root, task, {**settings, key: value})
             changed = {**task["inputs"], "local_checks_sha256": "0" * 64}
             with self.assertRaisesRegex(ValueError, "inputs"):
                 load_baseline(root, {**task, "inputs": changed}, settings)
@@ -83,7 +86,7 @@ class EvaluationTests(unittest.TestCase):
             task = task_source("serving")
             settings = {"harness": "codex", "model": "mock-only", "backend": "isolated-codex",
                         "reasoning_effort": "high", "timeout_seconds": 600, "agent_version": "test", "repeats": 1}
-            settings.update(agent_binary_sha256="test", inference_identity={"endpoint": "mock"},
+            settings.update(profile="clean", agent_binary_sha256="test", inference_identity={"endpoint": "mock"},
                             grader_identity={"pytest": "mock"}, execution_sha256="test")
             skills = []
             for name in ("accepted", "next"):

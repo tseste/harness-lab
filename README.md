@@ -7,7 +7,7 @@ Evaluations measure and explain agent performance. You supply the configurations
 ## Features
 
 - **Install versioned project guidance.** `harness-lab setup` adds the selected harness’s guidance and reviewers and records the release and file hashes in that harness’s `setup.json` receipt.
-- **Check for regressions.** Grade what the candidate is supposed to improve and what it needs to preserve. Native Codex trials report the observed user and project context. The isolated endpoint runner uses fresh profiles.
+- **Check for regressions.** Grade what the candidate is supposed to improve and what it needs to preserve.
 - **Build on a measured setup.** Review correctness, wall time, and reported token use before adopting a change. The isolated endpoint runner can also compare against a compatible saved run.
 
 ## Installation
@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/tseste/harness-lab/main/install.sh 
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/tseste/harness-lab/main/install.ps1))) -Revision vX.Y.Z
 ```
 
-Installation, project setup, and the Codex release-verification comparison run natively on Windows. The isolated endpoint runner and executable-code grader use Linux and bubblewrap.
+Installation, project setup, and exploratory Codex release-verification runs work natively on Windows. Verified native filesystem isolation, the endpoint runner, and executable-code grading use Linux and bubblewrap.
 
 ## Usage
 
@@ -90,7 +90,7 @@ harness-lab eval --harness codex --task release-verification \
   --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
 ```
 
-`--repeats 3` runs three attempts per problem with the current setup, plus three with the supplied change when comparing. Each attempt starts with fresh task files and your normal Codex profile and project context.
+`--repeats 3` runs three attempts per problem with the current setup, plus three with the supplied change when comparing. Add `--profile clean` to run with native Codex sign-in and without your usual user and project context.
 
 The runner prints the Markdown report path and the path to the adjacent `<report>.attempts.json` records. Use `--output FILE` to choose where to save the report. [Benchmark guide](benchmarks/README.md) · [Report template](src/harness_lab/report-template.md)
 

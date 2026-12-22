@@ -212,15 +212,14 @@ def sandbox_command(*, workspace: Path, profile: Path,
             if not target.is_absolute() or '..' in target.parts:
                 raise ValueError(f'Invalid sandbox mount target: {destination}')
             command += [flag, str(source.resolve()), destination]
-    # Installed wheels can put hidden Oracle/verifier data beneath a runtime
-    # mount. Mask it after all binds, including a verifier interpreter prefix.
-    benchmark_data = Path(__file__).resolve().parent / 'data' / 'benchmarks'
-    for destination, source in {'/usr': Path('/usr'), **(readonly_mounts or {})}.items():
-        try:
-            relative = benchmark_data.relative_to(source.resolve())
-        except ValueError:
-            continue
-        command += ['--tmpfs', str(Path(destination) / relative)]
+    # Runtime mounts can expose installed benchmark data and verifier code.
+    package = Path(__file__).resolve().parent
+    hidden = (package / 'data' / 'benchmarks', package / 'local_checks', package.parent.parent / 'benchmarks')
+    for destination, source in {'/usr': Path('/usr'), **(readonly_mounts or {}), **(writable_mounts or {})}.items():
+        root = source.resolve()
+        for directory in hidden:
+            if directory.is_relative_to(root) and directory.is_dir():
+                command += ['--tmpfs', str(Path(destination) / directory.relative_to(root))]
     return command
 
 
@@ -284,7 +283,7 @@ class _UnixConnection(http.client.HTTPConnection):
 
 
 @contextlib.contextmanager
-def inference_relay(socket_path: Path, endpoint: str, headers: dict[str, str], model: str):
+def inference_relay(socket_path: Path, endpoint: str, headers: dict[str, str], model: str, *, observe_first=None):
     """Expose only fixed POST routes to one explicitly configured provider URL."""
     parsed = urllib.parse.urlsplit(endpoint)
     if (parsed.scheme not in {'http', 'https'} or not parsed.hostname
@@ -294,8 +293,11 @@ def inference_relay(socket_path: Path, endpoint: str, headers: dict[str, str], m
         raise ValueError('Plain HTTP inference is permitted only for a local model endpoint')
     opener = urllib.request.build_opener(_NoRedirect)
     server = _UnixServer(str(socket_path), _Handler)
+    observation_lock = threading.Lock()
+    observed = False
 
     def forward(path, body):
+        nonlocal observed
         try:
             request_body = json.loads(body)
         except (ValueError, UnicodeDecodeError):
@@ -304,6 +306,11 @@ def inference_relay(socket_path: Path, endpoint: str, headers: dict[str, str], m
             validate_request(request_body, model)
         except (ValueError, TypeError):
             raise OSError('Inference request violates the text-only native-tool policy') from None
+        if observe_first is not None:
+            with observation_lock:
+                if not observed:
+                    observe_first(path, request_body)
+                    observed = True
         request = urllib.request.Request(endpoint.rstrip('/') + path, data=body,
                                          headers={**headers, 'Content-Type': 'application/json'},
                                          method='POST')
@@ -357,6 +364,32 @@ def read_usage(events: Path) -> dict:
     return result
 
 
+def request_skill_metadata(body):
+    """Keep only skill names and locations from the initial developer messages."""
+    from .exposure import prompt_skill_paths
+
+    messages = body.get('input')
+    if not isinstance(messages, list):
+        return None
+    texts = []
+    for message in messages:
+        if message.get('type') != 'message' or message.get('role') != 'developer':
+            continue
+        content = message['content']
+        texts.extend([content] if isinstance(content, str) else (part['text'] for part in content))
+    if not texts:
+        return None
+    skills = []
+    for text in texts:
+        if text.startswith('<skills_instructions>'):
+            entries = prompt_skill_paths([text], Path('/workspace'))
+            if not entries:
+                return None
+            skills.extend({'name': name, 'path': str(path) if path is not None else None}
+                          for name, path in entries)
+    return skills
+
+
 def execute_trial(*, workspace: Path, prompt: str, profile: Path,
                   output: Path, settings: dict, developer_instructions: str | None = None) -> dict:
     """Execute a real trial. The caller creates workspace/profile and grades later.
@@ -366,11 +399,15 @@ def execute_trial(*, workspace: Path, prompt: str, profile: Path,
     exclusively in the host relay; neither enters the sandbox or saved artifacts.
     """
     output.mkdir(parents=True, exist_ok=True)
+    if settings.get('profile', 'clean') != 'clean':
+        raise ValueError('The endpoint runner requires the clean profile')
     if any(profile.iterdir()):
         raise ValueError('Each trial requires an empty, fresh profile')
     endpoint = os.environ.get('HARNESS_LAB_INFERENCE_URL')
     if not endpoint:
         raise ValueError('Set HARNESS_LAB_INFERENCE_URL to an authorized Responses API endpoint')
+    if settings.get('inference_identity', {}).get('endpoint', endpoint) != endpoint:
+        raise ValueError('Inference endpoint differs from the declared trial endpoint')
     headers = json.loads(os.environ.get('HARNESS_LAB_INFERENCE_HEADERS', '{}'))
     if not isinstance(headers, dict) or not all(isinstance(k, str) and isinstance(v, str)
                                                for k, v in headers.items()):
@@ -408,13 +445,23 @@ def execute_trial(*, workspace: Path, prompt: str, profile: Path,
     events = output / 'events.jsonl'
     started = time.monotonic()
     status = 'error'
+    prompt_skills = None
+    request_observed = False
+
+    def observe_first(path, body):
+        nonlocal prompt_skills, request_observed
+        if path == '/responses':
+            prompt_skills = request_skill_metadata(body)
+        request_observed = True
+
     with tempfile.TemporaryDirectory(prefix='harness-relay-') as temporary:
         socket_path = Path(temporary) / 'inference.sock'
         mounts = {'/opt/codex': binary, '/opt/execution.py': Path(__file__),
                   '/run/inference.sock': socket_path}
         command = sandbox_command(workspace=workspace, profile=profile, readonly_mounts=mounts)
         command += ['/usr/bin/python3', '/opt/execution.py', '--inside', *codex]
-        with inference_relay(socket_path, endpoint, headers, settings['model']), events.open('wb') as stdout, \
+        with inference_relay(socket_path, endpoint, headers, settings['model'], observe_first=observe_first), \
+                events.open('wb') as stdout, \
                 (output / 'stderr.log').open('wb') as stderr:
             process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=stdout,
                                        stderr=stderr, start_new_session=True)
@@ -428,6 +475,8 @@ def execute_trial(*, workspace: Path, prompt: str, profile: Path,
     collect_agent_output(profile, output)
     result = {'status': status, 'exit_code': process.returncode, 'agent_seconds': time.monotonic() - started,
               **read_usage(events), 'cost_usd': None,
+              'profile': 'clean', 'isolation': 'verified' if request_observed else 'exploratory',
+              'prompt_skills': prompt_skills,
               'provenance': {'backend': 'codex-bwrap-inference-relay',
                              'agent_version': version, 'agent_binary_sha256': binary_sha256,
                              'model': settings['model'],
