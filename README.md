@@ -4,25 +4,15 @@ As agent rules and skills accumulate, it gets harder to tell which additions ear
 
 Harness Lab installs versioned project setups for Codex, Claude Code, OpenCode, and Hermes. Compare your current Codex setup with the same setup plus a candidate skill before you adopt it.
 
+## Scope
+
+Harness Lab measures and explains agent performance. You supply the configurations and decide what to change or adopt. Repeats measure variability with the supplied configurations fixed. GEPA integration, candidate generation, tuning, automatic promotion, and runtime routing are outside the project's permanent scope. Everyday agent sessions work independently of Harness Lab.
+
 ## Features
 
 - **Install versioned project guidance.** `harness-lab setup` adds the selected harness’s guidance and reviewers and records the release and file hashes in that harness’s `setup.json` receipt.
 - **Check for regressions.** Grade what the candidate is supposed to improve and what it needs to preserve. Native Codex trials report the observed user and project context. The isolated endpoint runner uses fresh profiles.
 - **Build on a measured setup.** Review correctness, wall time, and reported token use before adopting a change. The isolated endpoint runner can also compare against a compatible saved run.
-
-## Example report
-
-The first pilot tested `verification-methodology` on an ML release-evidence task with Codex and local Qwen3 0.6B. It ran three attempts per arm.
-
-| Metric | Baseline | With skill |
-| --- | ---: | ---: |
-| Task completions among scored trials | 0/2 | 0/3 |
-| New-behavior checks passed | 0/4 | 0/6 |
-| Preservation checks passed | 6/6 | 9/9 |
-| Median end-to-end time | 59.66 s (2 trials) | 62.59 s (3 trials) |
-| Median reported tokens | 10,419 (2 trials) | 16,270 (2 trials) |
-
-One baseline attempt failed at the backend and one candidate attempt timed out. The report omitted efficiency deltas because coverage differed. The review recommended keeping the baseline because the candidate showed no correctness gain and the traces left skill use unconfirmed. [Read the pilot report](research/2026-12-08-verification-methodology/README.md)
 
 ## Installation
 
@@ -129,7 +119,7 @@ Codex supports native sign-in and an isolated Responses-compatible endpoint back
 
 - [`setups/`](setups/) holds setup manifests, shared guidance, and harness definitions.
 - [`benchmarks/`](benchmarks/README.md) documents the tasks, how to add one, and how to extend the runner to another harness.
-- [`research/`](research/) holds measured reports and their recorded results.
+- [`research/`](research/) holds measured reports and their recorded results, including the [historical Qwen3 0.6B pilot](research/2026-12-08-verification-methodology/README.md).
 
 ## Development
 

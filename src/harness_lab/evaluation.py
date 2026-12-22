@@ -23,6 +23,11 @@ from .setup_layout import PROJECT_LAYOUT
 
 SCHEMA = 1
 GROUPS = ("f2p", "p2p")
+LOCAL_CHECKS = {
+    "serving-rpc-v1": Path(__file__).with_name("local_checks") / "serving.py",
+    "feature-parity-rpc-v1": Path(__file__).with_name("local_checks") / "feature_parity.py",
+    "monitoring-rpc-v1": Path(__file__).with_name("local_checks") / "monitoring_regression.py",
+}
 IDENTITY_KEYS = ("harness", "model", "reasoning_effort", "backend", "timeout_seconds", "agent_version",
                  "agent_binary_sha256", "inference_identity", "grader_identity", "execution_sha256")
 SOURCE_DATA = Path(__file__).resolve().parents[2] / "benchmarks"
@@ -91,6 +96,9 @@ def task_source(value: str):
         raise ValueError("grading.json must select one of these modes: " + ", ".join(modes))
     inputs = {"prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
               "workspace": inventory(workspace), "verifier": inventory(verifier), "grading": grading}
+    local_checks = LOCAL_CHECKS.get(grading["mode"])
+    if local_checks is not None:
+        inputs["local_checks_sha256"] = hashlib.sha256(local_checks.read_bytes()).hexdigest()
     provenance = read_json(source / "provenance.json") if (source / "provenance.json").is_file() else None
     if builtin and provenance:
         for entry in provenance["files"]:
@@ -98,7 +106,8 @@ def task_source(value: str):
                 raise ValueError(f"Pinned benchmark file changed: {entry['path']}")
     return {"name": value if named_task else source.name, "source": source,
             "workspace": workspace, "verifier": verifier, "prompt": prompt,
-            "inputs": inputs, "provenance": provenance, "grading": grading}
+            "inputs": inputs, "provenance": provenance, "grading": grading,
+            "local_checks": local_checks}
 
 
 def materialize_trial(trial: Path, task, harness: str, skill: Path | None,
@@ -144,12 +153,12 @@ def grader_runtime(python: Path):
     return runtime
 
 
-def verifier_score(group, verifier, report, returncode, log):
+def verifier_score(group, test_file, report, returncode, log):
     if returncode not in (0, 1) or not report.is_file():
         raise ValueError(f"Verifier {group} failed (exit {returncode}); see {log}")
     cases = ET.parse(report).getroot().findall(".//testcase")
     # A collection failure or skipped test cannot manufacture a complete pass.
-    module = ast.parse((verifier / f"test_{group}.py").read_text(encoding="utf-8"))
+    module = ast.parse(test_file.read_text(encoding="utf-8"))
     expected = sum(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_")
                    for n in module.body)
     if not cases or len(cases) < expected:
@@ -158,7 +167,8 @@ def verifier_score(group, verifier, report, returncode, log):
     return {"passed": passed, "total": len(cases)}
 
 
-def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, *, mode="pytest"):
+def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, *, mode="pytest",
+          local_checks: Path | None = None):
     """Run the frozen verifier only after the agent has exited, without networking."""
     from .execution import sandbox_command
     output.mkdir()
@@ -170,6 +180,14 @@ def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, 
     mounts = {"/tests": verifier, "/opt/harness-python": Path(runtime["base_prefix"]),
               "/opt/harness-grader": Path(runtime["prefix"]),
               "/driver/grading.py": Path(__file__).with_name("grading.py")}
+    checks = [(group, verifier / f"test_{group}.py", f"/tests/test_{group}.py") for group in GROUPS]
+    if local_checks is None:
+        local_checks = LOCAL_CHECKS.get(mode)
+    if local_checks is not None:
+        if mode not in ORACLE_APIS:
+            raise ValueError("Local checks require isolated Oracle grading")
+        mounts["/local-checks/test_local.py"] = local_checks
+        checks.append(("local", local_checks, "/local-checks/test_local.py"))
     executable = Path(runtime["base_executable"]).resolve().relative_to(Path(runtime["base_prefix"]).resolve())
     purelib = Path(runtime["purelib"]).relative_to(Path(runtime["prefix"]))
     # Code tasks expose the submission only to the separate application jail.
@@ -182,18 +200,18 @@ def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, 
                              readonly_mounts=mounts, writable_mounts={"/logs": output})
     prefix += ["--ro-bind", prefix[0], "/driver/bwrap"]
     scores = {}
-    for group in GROUPS:
+    for group, test_file, mounted_test in checks:
         report = output / f"{group}.xml"
         command = [*prefix, str(Path("/opt/harness-python") / executable), "-I", "-S",
                    "/driver/grading.py", "verify", mode, f"/opt/harness-grader/{purelib.as_posix()}",
-                   "-q", "-p", "no:cacheprovider", "--confcutdir=/tests", "-c", "/dev/null",
-                   f"/tests/test_{group}.py", f"--junitxml=/logs/{group}.xml"]
+                   "-q", "-p", "no:cacheprovider", f"--confcutdir={Path(mounted_test).parent}", "-c", "/dev/null",
+                   mounted_test, f"--junitxml=/logs/{group}.xml"]
         log_path = output / f"{group}.log"
         with log_path.open("w") as log:
             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
                                     timeout=GROUP_TIMEOUT_SECONDS + (TRUSTED_OVERHEAD_SECONDS
                                                                   if mode in ORACLE_APIS else 0))
-        scores[group] = verifier_score(group, verifier, report, result.returncode, log_path)
+        scores[group] = verifier_score(group, test_file, report, result.returncode, log_path)
     return scores
 
 
@@ -201,8 +219,14 @@ def score_trial(row, task, trial, started, workspace, output, python, runtime, g
     row.update(task=task["name"], trial=trial, tests=None, execution_status=row["status"])
     if row["status"] in {"completed", "timeout"}:
         try:
+            options = {}
+            local_checks = task.get("local_checks")
+            if local_checks is not None:
+                if hashlib.sha256(local_checks.read_bytes()).hexdigest() != task["inputs"]["local_checks_sha256"]:
+                    raise ValueError("Local checks changed after the task was loaded")
+                options["local_checks"] = local_checks
             row["tests"] = grader(workspace, task["verifier"], output, python, runtime,
-                                  mode=task["grading"]["mode"])
+                                  mode=task["grading"]["mode"], **options)
             if row["execution_status"] == "completed":
                 row["status"] = "passed" if all(s["passed"] == s["total"] for s in row["tests"].values()) else "failed"
         except (OSError, ValueError, subprocess.SubprocessError, ET.ParseError) as error:
@@ -307,6 +331,11 @@ def summarize(rows):
     for group in GROUPS:
         result[group] = {"passed": sum(r["tests"][group]["passed"] for r in rows if r["tests"]),
                          "total": sum(r["tests"][group]["total"] for r in rows if r["tests"])}
+    local = [r["tests"]["local"] for r in rows if r["tests"] and "local" in r["tests"]]
+    if local:
+        result["local"] = {"passed": sum(score["passed"] for score in local),
+                           "total": sum(score["total"] for score in local)}
+        result["local_coverage"] = sum(score["total"] > 0 for score in local)
     for key in ("agent_seconds", "trial_seconds", "tokens", "input_tokens", "cached_input_tokens", "output_tokens", "cost_usd"):
         values = [r[key] for r in scored if r.get(key) is not None]
         result[key] = {"median": median(values) if values else None, "n": len(values)}
@@ -317,14 +346,30 @@ def rate(value):
     return value["passed"] / value["total"] if value["total"] else None
 
 
+def correctness_metrics(before, after):
+    metrics = (("completion", "task completion"), ("f2p", "new behavior (F2P)"),
+               ("p2p", "existing behavior (P2P)"))
+    if "local" in before or "local" in after:
+        metrics += (("local", "local checks"),)
+    return metrics
+
+
 def compare_results(before, after):
     a, b = summarize(before), summarize(after)
     complete = not a["infrastructure_failures"] and not b["infrastructure_failures"]
-    matched = complete and len(before) == len(after)
+    matching_trials = len(before) == len(after)
+    matching_local = True
+    if "local" in a or "local" in b:
+        def local_totals(rows):
+            return [(row["tests"] or {}).get("local", {}).get("total", 0) for row in rows]
+
+        before_totals = local_totals(before)
+        matching_local = all(before_totals) and before_totals == local_totals(after)
+    matched = complete and matching_trials and matching_local
     ar, br = rate(a["completion"]), rate(b["completion"])
-    correctness = (("completion", "task completion"), ("f2p", "new behavior (F2P)"),
-                   ("p2p", "existing behavior (P2P)"))
-    available = all(rate(summary[key]) is not None for summary in (a, b) for key, _ in correctness)
+    correctness = correctness_metrics(a, b)
+    available = all(key in summary and rate(summary[key]) is not None
+                    for summary in (a, b) for key, _ in correctness)
     regressed = [label for key, label in correctness
                  if available and rate(b[key]) < rate(a[key])]
     improved = [label for key, label in correctness
@@ -332,8 +377,10 @@ def compare_results(before, after):
     # Comparable coverage comes first; no correctness gain cancels a regression.
     if not complete:
         decision = "No decision: resolve execution or verifier failures and rerun."
-    elif not matched:
+    elif not matching_trials:
         decision = "No comparative decision. Rerun with matching trial coverage."
+    elif not matching_local:
+        decision = "No decision. Both setups need matching local check coverage."
     elif not available:
         decision = "No decision. Complete correctness results are required for both setups."
     elif regressed:
@@ -354,11 +401,18 @@ def compare_results(before, after):
 def comparison_table(a, b, matched):
     changes = {}
     lines = ["| Metric | Baseline | Candidate | Change |", "|---|---:|---:|---:|"]
-    for key, label in (("completion", "Task completion"), ("f2p", "New behavior (F2P)"), ("p2p", "Existing behavior (P2P)")):
+    for key, label in correctness_metrics(a, b):
+        av, bv = a.get(key), b.get(key)
+
         def display(value):
-            return f"{value['passed']}/{value['total']} ({rate(value):.1%})" if value["total"] else "N/A"
-        delta = f"{100 * (rate(b[key]) - rate(a[key])):+.1f} pp" if matched and a[key]["total"] and b[key]["total"] else "N/A"
-        lines.append(f"| {label} | {display(a[key])} | {display(b[key])} | {delta} |")
+            return f"{value['passed']}/{value['total']} ({rate(value):.1%})" if value and value["total"] else "N/A"
+
+        delta = (f"{100 * (rate(bv) - rate(av)):+.1f} pp"
+                 if matched and av and bv and av["total"] and bv["total"] else "N/A")
+        lines.append(f"| {label[0].upper() + label[1:]} | {display(av)} | {display(bv)} | {delta} |")
+    if "local" in a or "local" in b:
+        lines.append("| Attempts with local scores | "
+                     f"{a.get('local_coverage', 0)} | {b.get('local_coverage', 0)} | — |")
     for key, label in (("agent_seconds", "Agent time (s)"), ("trial_seconds", "End-to-end time (s)"),
                        ("tokens", "Total tokens"), ("input_tokens", "Input tokens"),
                        ("cached_input_tokens", "Cached input tokens"), ("output_tokens", "Output tokens"), ("cost_usd", "Cost (USD)")):
@@ -370,6 +424,9 @@ def comparison_table(a, b, matched):
         delta = f"{changes[key]:+.1%}" if changes[key] is not None else "N/A"
         lines.append(f"| Median {label.lower()} | {display(av)} | {display(bv)} | {delta} |")
     lines.append(f"| Infrastructure failures | {a['infrastructure_failures']} | {b['infrastructure_failures']} | — |")
+    if "local" in a or "local" in b:
+        lines += ["", "F2P and P2P show upstream scores for Oracle tasks. "
+                  "Verified completion requires a completed attempt and passing all applicable checks."]
     return lines, changes
 
 

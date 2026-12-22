@@ -141,6 +141,8 @@ class NativeCodexTests(unittest.TestCase):
             self.assertIn("Keep the baseline. Correctness regressed on serving.", report)
             self.assertIn("| Task completion | 1/3 (33.3%) | 0/3 (0.0%) |", report)
             self.assertIn("| Existing behavior (P2P) | 13/13 (100.0%) | 13/13 (100.0%) |", report)
+            self.assertEqual(report.count("\n| Local checks |"), 4)
+            self.assertIn("| Local checks | 7/7 (100.0%) | 0/7 (0.0%) |", report)
             self.assertIn("| Median total tokens | 100 (n=3) | 90 (n=3) | -10.0% |", report)
             self.assertEqual(report.count("Pinned upstream problem"), 3)
             for name in ("serving", "feature-parity", "monitoring-regression"):

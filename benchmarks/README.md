@@ -1,6 +1,6 @@
 # Benchmarks
 
-Use a benchmark to decide whether a change belongs in your default agent setup. Run the same problems on the same harness and model with your current setup and with the proposed change. Check correctness first, then compare time and token use across comparable attempts. [Example decision](../research/2026-12-08-verification-methodology/README.md)
+Use a benchmark to decide whether a change belongs in your default agent setup. Run the same problems on the same harness and model with your current setup and with the proposed change. Check correctness first, then compare time and token use across comparable attempts. [Historical pilot](../research/2026-12-08-verification-methodology/README.md)
 
 ## Supported suites
 
@@ -9,6 +9,29 @@ Use a benchmark to decide whether a change belongs in your default agent setup. 
 | `implement` | `ml` | [Serving gate](serving/provenance.json), [offline/online feature parity](feature-parity/provenance.json), [monitoring gate](monitoring-regression/provenance.json) |
 
 This suite tests implementation of ML quality gates using Oracle MLOps-Bench starter code and tests. The three problems share a gate pattern and use small Python fixtures. Each problem verifies new behavior and preservation of the existing API. The report shows a suite summary and separate results for each problem so gains on one cannot hide a regression on another. [Pinned Oracle MLOps-Bench revision](https://github.com/oracle-samples/mlops-bench/tree/8f48b685df0491af048bde4b56c7917d0e42d336)
+
+### Verify the ML grader
+
+The December grader review bypassed the starter's early exit and removed its call to `_apply_extra_checks` in temporary copies of each problem. Those deliberately broken gates passed all 22 pinned upstream checks. The grader regression test repeats the same changes and requires the local group to fail on each problem.
+
+| Problem | Broken gate upstream F2P | Broken gate upstream P2P | Broken gate local checks | Working control local checks |
+| --- | ---: | ---: | ---: | ---: |
+| Serving | 3/3 | 4/4 | 1/7 | 7/7 |
+| Feature parity | 3/3 | 4/4 | 0/4 | 4/4 |
+| Monitoring | 3/3 | 5/5 | 0/7 | 7/7 |
+
+Serving is the only problem with a shipped reference implementation, which serves as its working control. Feature parity and monitoring use temporary copies of their starters with the early return disabled and all domain logic intact.
+
+Harness Lab adds local checks for serving latency and error rate, offline/online feature skew, and monitoring alert rate and drift. The serving checks cover a healthy window, slow successful requests, and fast HTTP 500 responses. They assert decisions and reasons on both sides of each threshold and at equality. Reports show local scores alongside the original F2P and P2P scores. An attempt must pass all applicable groups to count as complete. Task inputs record the local verifier hash as `local_checks_sha256` for run compatibility.
+
+Run the reproduction from a checkout on Linux with bubblewrap (`bwrap`) installed and working.
+
+```sh
+uv sync --extra eval
+.venv/bin/python -m pytest tests/test_ml_gates.py
+```
+
+The test exercises the isolated grader with temporary workspaces. It checks the false positives and working controls above, and confirms that an always-reject implementation and serving threshold or reason regressions fail local checks. It also checks that reports show the local scores and flag a regression when upstream scores tie.
 
 ## Individual problems
 

@@ -15,8 +15,8 @@ import subprocess
 import tempfile
 import time
 
-from .evaluation import (GROUPS, compare_results, comparison_table, copy_input, fingerprint,
-                         grade, inventory, rate, score_trial, verifier_score)
+from .evaluation import (GROUPS, compare_results, comparison_table, copy_input, correctness_metrics,
+                         fingerprint, grade, inventory, rate, score_trial, verifier_score)
 from .execution import read_usage
 from .grading import GROUP_TIMEOUT_SECONDS
 
@@ -178,9 +178,9 @@ def execute(codex, workspace, prompt, overrides, timeout, events):
     return row
 
 
-def grade_native(workspace, verifier, output, python, runtime, *, mode):
+def grade_native(workspace, verifier, output, python, runtime, *, mode, local_checks=None):
     if mode != "data-only":
-        return grade(workspace, verifier, output, python, runtime, mode=mode)
+        return grade(workspace, verifier, output, python, runtime, mode=mode, local_checks=local_checks)
     # Data-only verifiers run as trusted tests with agent files excluded from imports.
     inventory(workspace)
     output.mkdir()
@@ -189,13 +189,14 @@ def grade_native(workspace, verifier, output, python, runtime, *, mode):
     scores = {}
     for group in GROUPS:
         report, log = output / f"{group}.xml", output / f"{group}.log"
+        test_file = verifier / f"test_{group}.py"
         command = [str(python), "-I", "-B", "-m", "pytest", "-q", "-c", os.devnull,
                    "--confcutdir", str(verifier), "-p", "no:cacheprovider",
-                   str(verifier / f"test_{group}.py"), f"--junitxml={report}"]
+                   str(test_file), f"--junitxml={report}"]
         with log.open("wb") as stream:
             result = subprocess.run(command, cwd=workspace, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                     timeout=GROUP_TIMEOUT_SECONDS)
-        scores[group] = verifier_score(group, verifier, report, result.returncode, log)
+        scores[group] = verifier_score(group, test_file, report, result.returncode, log)
     return scores
 
 
@@ -233,13 +234,19 @@ def observation_report(baseline, candidate, heading):
 def problem_results(baseline, candidate, comparison, heading):
     before, after, matched, _ = comparison
     metrics, _ = comparison_table(before, after, matched)
-    attempts = ["| Arm | Attempt | Result | New behavior | Preservation | Agent time | Tokens |",
-                "| --- | --- | --- | ---: | ---: | ---: | ---: |"]
+    groups = GROUPS
+    columns = ["New behavior", "Preservation"]
+    if "local" in before or "local" in after:
+        groups += ("local",)
+        columns = ["Upstream new behavior", "Upstream preservation", "Local checks"]
+    attempts = [f"| Arm | Attempt | Result | {' | '.join(columns)} | Agent time | Tokens |",
+                "| --- | --- | --- |" + " ---: |" * (len(groups) + 2)]
     errors = []
     for label, rows in (("Baseline", baseline), ("Candidate", candidate)):
         for row in rows:
-            checks = [f"{row['tests'][g]['passed']}/{row['tests'][g]['total']}" if row["tests"] else "N/A"
-                      for g in GROUPS]
+            tests = row["tests"] or {}
+            checks = [f"{tests[g]['passed']}/{tests[g]['total']}" if g in tests and tests[g]["total"] else "N/A"
+                      for g in groups]
             elapsed = f"{row['agent_seconds']:.2f} s" if row["agent_seconds"] is not None else "N/A"
             tokens = row["tokens"] if row["tokens"] is not None else "N/A"
             attempts.append(f"| {label} | {row['trial']} | {row['status']} | {' | '.join(checks)} | {elapsed} | {tokens} |")
@@ -254,13 +261,12 @@ def problem_results(baseline, candidate, comparison, heading):
 
 
 def suite_decision(comparisons):
-    keys = ("completion", *GROUPS)
-    if any(not matched or any(rate(arm[key]) is None for arm in (before, after) for key in keys)
-           for _, (before, after, matched, _) in comparisons):
-        return "No suite decision. Every problem needs comparable correctness results."
     regressed = []
     improved = []
-    for name, (before, after, _, _) in comparisons:
+    for name, (before, after, matched, _) in comparisons:
+        keys = [key for key, _ in correctness_metrics(before, after)]
+        if not matched or any(rate(arm[key]) is None for arm in (before, after) for key in keys):
+            return "No suite decision. Every problem needs comparable correctness results."
         if any(rate(after[key]) < rate(before[key]) for key in keys):
             regressed.append(name)
         if any(rate(after[key]) > rate(before[key]) for key in keys):
@@ -370,6 +376,12 @@ def run(tasks, settings, source, binary, python, runtime, destination, *, change
             for key in ("workspace", "verifier"):
                 if copy_input(task[key], frozen_task[key]) != task["inputs"][key]:
                     raise ValueError(f"{task['name']} {key} changed while preparing the comparison")
+            if task.get("local_checks") is not None:
+                frozen_checks = task_assets / "local_checks.py"
+                shutil.copy2(task["local_checks"], frozen_checks)
+                if hashlib.sha256(frozen_checks.read_bytes()).hexdigest() != task["inputs"]["local_checks_sha256"]:
+                    raise ValueError(f"{task['name']} local checks changed while preparing the comparison")
+                frozen_task["local_checks"] = frozen_checks
             frozen_tasks.append((frozen_task, task_assets))
         results = []
         repeats = settings["repeats"]

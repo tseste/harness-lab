@@ -73,6 +73,9 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             with self.assertRaisesRegex(ValueError, "model"):
                 load_baseline(root, task, {**settings, "model": "different"})
+            changed = {**task["inputs"], "local_checks_sha256": "0" * 64}
+            with self.assertRaisesRegex(ValueError, "inputs"):
+                load_baseline(root, {**task, "inputs": changed}, settings)
 
     def test_reuse_adds_to_the_selected_measured_setup_without_inference(self):
         with tempfile.TemporaryDirectory() as temporary:

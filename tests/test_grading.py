@@ -36,7 +36,8 @@ class GradingTests(unittest.TestCase):
                 elif variant == "syntax":
                     target.write_text("def unfinished(\n")
                 self.assertEqual(self._grade(root, task),
-                                 {"f2p": {"passed": f2p, "total": 3}, "p2p": {"passed": p2p, "total": 4}})
+                                 {"f2p": {"passed": f2p, "total": 3}, "p2p": {"passed": p2p, "total": 4},
+                                  "local": {"passed": 7 if variant == "reference" else 0, "total": 7}})
 
     def test_invalid_submission_is_a_measured_failure(self):
         task = task_source("serving")
@@ -51,7 +52,8 @@ class GradingTests(unittest.TestCase):
             self.assertEqual(rows[0]["status"], "failed")
             self.assertEqual(rows[0]["execution_status"], "completed")
             self.assertEqual(rows[0]["tests"], {"f2p": {"passed": 0, "total": 3},
-                                               "p2p": {"passed": 0, "total": 4}})
+                                               "p2p": {"passed": 0, "total": 4},
+                                               "local": {"passed": 0, "total": 7}})
             self.assertNotIn("error", rows[0])
 
     def test_serving_preserves_module_state_within_each_group(self):
@@ -65,7 +67,8 @@ class GradingTests(unittest.TestCase):
             (root / "workspace/mlops_bench_contracts/serving_gate.py").write_text(
                 reference.replace("active = dict(DEFAULT_THRESHOLDS)", "active = DEFAULT_THRESHOLDS"))
             self.assertEqual(self._grade(root, task), {"f2p": {"passed": 3, "total": 3},
-                                                      "p2p": {"passed": 3, "total": 4}})
+                                                      "p2p": {"passed": 3, "total": 4},
+                                                      "local": {"passed": 7, "total": 7}})
 
     def test_serving_call_exception_does_not_poison_later_checks(self):
         task = task_source("serving")
@@ -76,7 +79,8 @@ class GradingTests(unittest.TestCase):
             (root / "workspace/mlops_bench_contracts/serving_gate.py").write_text(
                 reference + "\ndef describe_contract():\n    raise ValueError('metadata unavailable')\n")
             self.assertEqual(self._grade(root, task), {"f2p": {"passed": 3, "total": 3},
-                                                      "p2p": {"passed": 3, "total": 4}})
+                                                      "p2p": {"passed": 3, "total": 4},
+                                                      "local": {"passed": 7, "total": 7}})
 
     def test_release_data_only_starter_and_reference(self):
         source = Path(__file__).resolve().parents[1] / "benchmarks/release-verification"
