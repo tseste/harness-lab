@@ -132,13 +132,15 @@ pathlib.Path('/workspace/proof').write_text('isolated')
             cache = package / 'benchmark-cache'
             cache.mkdir()
             (cache / 'reference-secret').write_text('oracle')
-            runtime_target = '/usr/local/lib/python3.13'
+            (package / 'execution.py').write_text('# runtime fixture')
+            runtime_target = '/opt/harness-lab-runtime'
             with patch('harness_lab.execution.__file__', str(package / 'execution.py')), \
                     patch.dict(os.environ, HARNESS_LAB_CACHE=str(cache)):
                 command = sandbox_command(workspace=workspace, profile=profile,
                                           readonly_mounts={runtime_target: package})
             subprocess.run(command + ['/usr/bin/python3', '-c',
-                           f"from pathlib import Path; assert not list(Path('{runtime_target}/data/benchmarks').iterdir()); "
+                           f"from pathlib import Path; assert Path('{runtime_target}/execution.py').is_file(); "
+                           f"assert not list(Path('{runtime_target}/data/benchmarks').iterdir()); "
                            f"assert not Path('{runtime_target}/benchmark-cache/reference-secret').exists(); "
                            f"assert not Path('{runtime_target}/local_checks/serving.py').exists()"],
                            check=True)
