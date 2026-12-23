@@ -40,6 +40,21 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(result, status, console.getvalue())
         return console.getvalue()
 
+    def test_setup_reports_missing_project_reviewer_skills_without_installing_them(self):
+        for harness, (scope, _, _) in LAYOUTS.items():
+            with self.subTest(harness=harness), tempfile.TemporaryDirectory() as tmp:
+                project = Path(tmp)
+                (project / ".git").mkdir()
+                skills = project / (".agents" if harness == "codex" else scope) / "skills"
+                present = skills / "code-review-excellence/SKILL.md"
+                present.parent.mkdir(parents=True)
+                present.write_text("user-owned")
+                output = self.command(project, "setup", harness)
+                self.assertIn("privacy-engineering", output)
+                self.assertNotIn("code-review-excellence", output)
+                self.assertFalse((skills / "privacy-engineering").exists())
+                self.assertEqual(present.read_text(), "user-owned")
+
     def test_setup_uses_each_harness_native_entry_and_an_independent_receipt(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)

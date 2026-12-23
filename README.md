@@ -6,7 +6,7 @@ Evaluations measure and explain agent performance. You supply the configurations
 
 ## Features
 
-- **Install versioned project guidance.** `harness-lab setup` adds the selected harness’s guidance and reviewers and records the release and file hashes in that harness’s `setup.json` receipt.
+- **Install versioned project guidance.** `harness-lab setup` adds the selected harness’s guidance and reviewers. The harness’s `setup.json` receipt records the release, file hashes, and the source commit when installed from a pinned GitHub archive.
 - **Check for regressions.** Grade what the candidate is supposed to improve and what it needs to preserve.
 - **Build on a measured setup.** Review correctness, wall time, and reported token use before adopting a change. The isolated endpoint runner can also compare against a compatible saved run.
 
@@ -24,7 +24,7 @@ Windows PowerShell:
 irm https://raw.githubusercontent.com/tseste/harness-lab/main/install.ps1 | iex
 ```
 
-Both installers use `uv tool install` with the evaluation extra, including pytest. They obtain uv and Python 3.11 or newer when needed. Each resolves the latest stable GitHub release to an exact commit and uses `main` when there’s no release.
+Both installers use `uv tool install` with the evaluation extra, including pytest. They obtain uv and Python 3.11 or newer when needed. Each resolves the latest stable GitHub release to an exact commit and falls back to the current commit on `main` when there’s no release. The installer helper and package archive come from that same commit.
 
 If the tool bin directory is missing from `PATH`, follow uv's printed PATH instruction.
 

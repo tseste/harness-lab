@@ -3,7 +3,7 @@
 param([Parameter(Position = 0)][string]$Revision)
 
 & {
-    param($RequestedRevision, $CheckoutScript)
+    param($RequestedRevision)
     $ErrorActionPreference = 'Stop'
     $temporary = $null
     $savedEnvironment = @{}
@@ -13,6 +13,30 @@ param([Parameter(Position = 0)][string]$Revision)
     $securityProtocol = [Net.ServicePointManager]::SecurityProtocol
     try {
         [Net.ServicePointManager]::SecurityProtocol = $securityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        if ($RequestedRevision -cmatch '\A[0-9a-fA-F]{40}\z') {
+            $commit = $RequestedRevision.ToLowerInvariant()
+        } else {
+            if ($RequestedRevision -and $RequestedRevision -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') {
+                throw 'Revision must be vMAJOR.MINOR.PATCH or a full 40-hex commit.'
+            }
+            $api = 'https://api.github.com/repos/tseste/harness-lab'
+            $headers = @{ 'User-Agent' = 'harness-lab-installer' }
+            $revision = $RequestedRevision
+            if (!$revision) {
+                try {
+                    $revision = (Invoke-RestMethod -UseBasicParsing -Uri "$api/releases/latest" -Headers $headers -TimeoutSec 30).tag_name
+                } catch {
+                    if ($_.Exception.Response.StatusCode -ne [Net.HttpStatusCode]::NotFound) { throw }
+                    $revision = 'main'
+                    Write-Host 'No published release; using main.'
+                }
+            }
+            $escapedRevision = [Uri]::EscapeDataString($revision)
+            $commit = (Invoke-RestMethod -UseBasicParsing -Uri "$api/commits/$escapedRevision" -Headers $headers -TimeoutSec 30).sha
+            if ($commit -isnot [string] -or $commit -cnotmatch '\A[0-9a-f]{40}\z') {
+                throw 'GitHub did not return a full commit.'
+            }
+        }
         $uv = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($uv) {
             $uvPath = $uv.Source
@@ -35,14 +59,9 @@ param([Parameter(Position = 0)][string]$Revision)
             if ($LASTEXITCODE -ne 0) { throw "uv bootstrap failed (exit $LASTEXITCODE)." }
             $uvPath = Join-Path $temporary 'uv.exe'
         }
-        $helper = 'https://raw.githubusercontent.com/tseste/harness-lab/main/scripts/install.py'
-        if ($CheckoutScript) {
-            $localHelper = Join-Path (Split-Path -Parent $CheckoutScript) 'scripts/install.py'
-            if (Test-Path -LiteralPath $localHelper -PathType Leaf) { $helper = $localHelper }
-        }
+        $helper = "https://raw.githubusercontent.com/tseste/harness-lab/$commit/scripts/install.py"
         $env:HARNESS_LAB_UV = $uvPath
-        $uvArguments = @('run', '--isolated', '--no-project', '--python', '>=3.11', $helper)
-        if ($RequestedRevision) { $uvArguments += $RequestedRevision }
+        $uvArguments = @('run', '--isolated', '--no-project', '--python', '>=3.11', $helper, $commit)
         & $uvPath @uvArguments
         if ($LASTEXITCODE -ne 0) { throw "Harness Lab installation failed (exit $LASTEXITCODE)." }
     } finally {
@@ -66,5 +85,4 @@ param([Parameter(Position = 0)][string]$Revision)
             } catch { } # Leave unexpected entries untouched; preserve the installation result.
         }
     }
-} $Revision $(if ($PSCommandPath -and $MyInvocation.MyCommand.Path -eq $PSCommandPath -and
-    [IO.Path]::GetFileName($PSCommandPath) -eq 'install.ps1') { $PSCommandPath } else { $null })
+} $Revision

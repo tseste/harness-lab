@@ -221,35 +221,88 @@ class SetupTests(unittest.TestCase):
                 apply_setup(project, "codex")
             self.assertEqual(entry.read_bytes(), content)
 
-    def test_upgrading_one_harness_leaves_other_guides_and_receipts_unchanged(self):
-        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as bundle:
-            project, root = Path(temporary), Path(bundle)
-            shutil.copytree(published_root() / "setups", root / "setups")
-            codex = apply_setup(project, "codex")
-            claude = apply_setup(project, "claude-code")
-            claude_paths = [*claude["files"], claude["instructions"], ".claude/harness-lab/setup.json"]
-            claude_before = {path: (project / path).read_bytes() for path in claude_paths}
-            codex_path = project / ".codex/harness-lab/JUDGMENT.md"
-            codex_path.write_bytes(codex_path.read_bytes().replace(b"\n", b"\r\n"))
-            source = root / "setups/JUDGMENT.md"
-            revised = source.read_bytes() + b"\nPublished revision.\n"
-            source.write_bytes(revised)
-            def update_guide(manifest, host):
-                digest = hashlib.sha256(revised).hexdigest()
-                for entry in [*manifest["guide_files"], *host["files"]]:
-                    if entry["source"] == "setups/JUDGMENT.md":
-                        entry["sha256"] = digest
-                manifest["release"] = "v9.9.9"
+    def revised_setup(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(published_root() / "setups", root / "setups")
+        source = root / "setups/JUDGMENT.md"
+        revised = source.read_bytes() + b"\nPublished revision.\n"
+        source.write_bytes(revised)
+        def update_guide(manifest, host):
+            digest = hashlib.sha256(revised).hexdigest()
+            for entry in [*manifest["guide_files"], *host["files"]]:
+                if entry["source"] == "setups/JUDGMENT.md":
+                    entry["sha256"] = digest
+            manifest["release"] = "v9.9.9"
 
-            for harness in HARNESSES:
-                manifest_path = edit_host_manifest(root, harness, update_guide)
-            with self.assertRaises(ValueError):
-                apply_setup(project, "codex", manifest_path=manifest_path)
-            self.assertTrue(uninstall_setup(project, "codex")[0])
-            result = apply_setup(project, "codex", manifest_path=manifest_path)
-            self.assertNotEqual(codex["release"], result["release"])
-            self.assertEqual(codex_path.read_bytes(), revised)
-            self.assertEqual({path: (project / path).read_bytes() for path in claude_paths}, claude_before)
+        for harness in HARNESSES:
+            manifest_path = edit_host_manifest(root, harness, update_guide)
+        return manifest_path, revised
+
+    def test_upgrading_one_harness_leaves_other_guides_and_receipts_unchanged(self):
+        manifest_path, revised = self.revised_setup()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        codex = apply_setup(project, "codex")
+        claude = apply_setup(project, "claude-code")
+        claude_paths = [*claude["files"], claude["instructions"], ".claude/harness-lab/setup.json"]
+        claude_before = {path: (project / path).read_bytes() for path in claude_paths}
+        codex_path = project / ".codex/harness-lab/JUDGMENT.md"
+        codex_path.write_bytes(codex_path.read_bytes().replace(b"\n", b"\r\n"))
+        original = codex_path.read_bytes()
+        codex_path.write_bytes(original + b"local")
+        with self.assertRaises(ValueError):
+            apply_setup(project, "codex", manifest_path=manifest_path)
+        self.assertEqual(codex_path.read_bytes(), original + b"local")
+        codex_path.write_bytes(original)
+        result = apply_setup(project, "codex", manifest_path=manifest_path)
+        self.assertNotEqual(codex["release"], result["release"])
+        self.assertEqual(codex_path.read_bytes(), revised)
+        self.assertEqual({path: (project / path).read_bytes() for path in claude_paths}, claude_before)
+
+    def test_new_release_removes_only_owned_files_from_earlier_setup(self):
+        manifest_path, _ = self.revised_setup()
+        with tempfile.TemporaryDirectory() as old:
+            old_root = Path(old)
+            apply_setup(old_root, "codex")
+            self.assertTrue(uninstall_setup(old_root, "codex", manifest_path=manifest_path)[0])
+            self.assertFalse((old_root / ".codex/harness-lab/JUDGMENT.md").exists())
+        with tempfile.TemporaryDirectory() as unowned:
+            existing = Path(unowned) / ".codex/harness-lab/JUDGMENT.md"
+            existing.parent.mkdir(parents=True)
+            existing.write_bytes((published_root() / "setups/JUDGMENT.md").read_bytes())
+            initial = existing.read_bytes()
+            preexisting = apply_setup(Path(unowned), "codex")
+            self.assertNotIn(".codex/harness-lab/JUDGMENT.md", preexisting["owned_files"])
+            with self.assertRaisesRegex(ValueError, "Existing files differ"):
+                apply_setup(Path(unowned), "codex", manifest_path=manifest_path)
+            uninstall_setup(Path(unowned), "codex", manifest_path=manifest_path)
+            self.assertEqual(existing.read_bytes(), initial)
+
+    def test_upgrade_rolls_back_if_receipt_write_fails(self):
+        manifest_path, revised = self.revised_setup()
+        for harness in HARNESSES:
+            with self.subTest(harness=harness), tempfile.TemporaryDirectory() as clean:
+                fresh = Path(clean)
+                (fresh / ".git").mkdir()
+                prior = apply_setup(fresh, harness)
+                guide = fresh / SETUP_DIRS[harness] / "JUDGMENT.md"
+                prior_bytes = guide.read_bytes()
+                receipt = guide.parent / "setup.json"
+                from harness_lab.setup import _atomic_write
+
+                def interrupt(path, content):
+                    if path == receipt and b"v9.9.9" in content:
+                        raise OSError("receipt write failed")
+                    return _atomic_write(path, content)
+
+                with patch("harness_lab.setup._atomic_write", side_effect=interrupt):
+                    with self.assertRaisesRegex(OSError, "receipt write failed"):
+                        apply_setup(fresh, harness, manifest_path=manifest_path)
+                self.assertEqual(guide.read_bytes(), prior_bytes)
+                self.assertEqual(json.loads(receipt.read_bytes()), prior)
+                apply_setup(fresh, harness, manifest_path=manifest_path)
+                self.assertEqual(guide.read_bytes(), revised)
+                uninstall_setup(fresh, harness, manifest_path=manifest_path)
+                self.assertFalse(guide.exists())
 
 
 if __name__ == "__main__":

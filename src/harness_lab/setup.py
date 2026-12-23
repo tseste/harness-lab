@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import hashlib
+from importlib import metadata
 import json
 import ntpath
 import os
@@ -19,9 +20,35 @@ from .setup_layout import GUIDE_NAMES, HARNESSES, PROJECT_LAYOUT, guide_director
 _ROLE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
 
+# Canonical target/hash maps from the v0.2.0 setup, the first per-harness receipt format.
+_PUBLISHED_FILE_MAPS = {
+    "codex": {"c50fe97601de0faea2992422dcf87c694951446e5284e944c0f053f8ae25f71d"},
+    "claude-code": {"f03d7370ee090b2305c3c765d86c2290e17db51b9eadeccd8a171a73fee81189"},
+    "opencode": {"6bf613e6901dec6e42e16ae2eab168c525089b9c7ab7d2cfa7d3b5ddf4e3a0ca"},
+    "hermes": {"193670689b8700006253affa00144620efde74633b973730c8a338f23982925c"},
+}
+
 
 def sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+def _installed_source_commit() -> str | None:
+    try:
+        direct_url = metadata.distribution("harness-lab").read_text("direct_url.json")
+        source = json.loads(direct_url) if direct_url is not None else None
+    except (metadata.PackageNotFoundError, OSError, ValueError):
+        return None
+    url = source.get("url") if isinstance(source, dict) else None
+    if isinstance(url, str):
+        match = re.fullmatch(r"https://github\.com/tseste/harness-lab/archive/([0-9a-f]{40})\.tar\.gz", url)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _file_map_digest(pins: dict[str, str]) -> str:
+    return sha256(json.dumps(pins, sort_keys=True, separators=(",", ":")).encode())
 
 
 def published_root() -> Path:
@@ -219,20 +246,25 @@ def _publication(harness: str, manifest_path: Path | None) -> tuple[Path, dict, 
     return root, manifest, host, targets, sha256(manifest_bytes), sha256(host_bytes)
 
 
-def _receipt(content: bytes, path: Path, host: dict, targets: dict) -> dict:
+def _receipt(content: bytes, path: Path, host: dict, pins: dict[str, str]) -> dict:
     record = _decode_json(content, path)
     if any(record.get(key) != host[key] for key in ("harness", "instructions", "skill_directory")):
         raise ValueError(f"Setup receipt does not match the requested harness: {path}")
-    pins = {name: asset["sha256"] for name, asset in targets.items()}
-    if record.get("files") != pins:
+    files = record.get("files")
+    if files != pins and (not isinstance(files, dict) or
+                          _file_map_digest(files) not in _PUBLISHED_FILE_MAPS[host["harness"]]):
         raise ValueError(f"Setup receipt does not match the published file paths and hashes: {path}\n"
                          f"Use the matching published release ({record.get('release')!r}) to uninstall "
                          "this setup before installing a different release.")
     owned = record.get("owned_files")
-    if (not isinstance(owned, list) or any(not isinstance(name, str) or name not in pins for name in owned)
+    if (not isinstance(owned, list) or any(not isinstance(name, str) or name not in files for name in owned)
             or len(owned) != len(set(owned))):
         raise ValueError(f"Setup receipt contains invalid ownership claims: {path}")
     return record
+
+
+def _matches_pin(target: str, current: bytes, digest: str) -> bool:
+    return sha256(current) == digest or _checkout_text_variant(target, current, None, {digest})
 
 
 @contextmanager
@@ -276,7 +308,10 @@ def _commit(project: Path, receipt: str, observed: dict[str, bytes | None],
         except (OSError, ValueError, KeyboardInterrupt) as error:
             if restore_on_error:
                 failed = []
-                for name in reversed(attempted):
+                restore_order = [name for name in reversed(attempted) if name != receipt]
+                if receipt in attempted:
+                    restore_order.append(receipt)
+                for name in restore_order:
                     # If a changed file could not be restored, retain its ownership receipt.
                     if name == receipt and failed:
                         break
@@ -308,30 +343,36 @@ def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = Non
     relative = setup_receipt(harness)
     state_path = _safe_destination(project, relative)
     state = _read_optional(state_path)
-    previous = _receipt(state, state_path, host, targets) if state is not None else None
+    hashes = {name: asset["sha256"] for name, asset in targets.items()}
+    previous = _receipt(state, state_path, host, hashes) if state is not None else None
     if previous is None and has_legacy_setup(project, harness):
         raise ValueError(_legacy_message(harness) + " Then run setup again.")
+    old_hashes = previous["files"] if previous else {}
     owned = set(previous["owned_files"]) if previous else set()
     observed = {relative: state}
     changes = {}
-    hashes = {}
     conflicts = []
     for target, asset in sorted(targets.items()):
         content = _checked_content(root, asset)
-        hashes[target] = asset["sha256"]
         current = _read_optional(_safe_destination(project, target))
         observed[target] = current
         if current is None:
             owned.add(target)
             changes[target] = content
         elif current != content:
-            if _checkout_text_variant(target, current, content, set()):
-                if target in owned:
-                    changes[target] = content
-            else:
+            matches_new = _checkout_text_variant(target, current, content, set())
+            if target in owned and (matches_new or _matches_pin(target, current, old_hashes[target])):
+                changes[target] = content
+            elif not matches_new:
                 conflicts.append(target)
     if conflicts:
         raise ValueError("Existing files differ. Preserve or reconcile them before setup:\n" + "\n".join(conflicts))
+    for target in sorted(owned - hashes.keys()):
+        current = _read_optional(_safe_destination(project, target))
+        observed[target] = current
+        if current is not None and _matches_pin(target, current, old_hashes[target]):
+            changes[target] = None
+        owned.remove(target)
 
     instructions = host["instructions"]
     if instructions in hashes:
@@ -355,10 +396,16 @@ def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = Non
         "owned_files": sorted(owned),
         **metadata,
     }
+    if source_commit := _installed_source_commit():
+        record["source_commit"] = source_commit
     encoded = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode()
-    # Record ownership before writing assets so an interrupted install can resume.
     if encoded != state:
-        changes = {relative: encoded, **changes}
+        if previous is not None and old_hashes != hashes:
+            # Keep the prior pins until the associated assets have been replaced.
+            changes[relative] = encoded
+        else:
+            # Record ownership before writing assets so an interrupted install can resume.
+            changes = {relative: encoded, **changes}
     _commit(project, relative, observed, changes, restore_on_error=True)
     return record
 
@@ -396,7 +443,8 @@ def uninstall_setup(project: Path, harness: str, *, legacy: bool = False,
             raise ValueError(_legacy_message(harness))
         return UninstallResult(False, [])
     _, _, host, targets, _, _ = _publication(harness, manifest_path)
-    record = _receipt(state, state_path, host, targets)
+    pins = {name: asset["sha256"] for name, asset in targets.items()}
+    record = _receipt(state, state_path, host, pins)
     owned = set(record["owned_files"])
     observed = {relative: state}
     changes = {}
@@ -406,7 +454,7 @@ def uninstall_setup(project: Path, harness: str, *, legacy: bool = False,
         observed[target] = current
         if current is None:
             continue
-        if sha256(current) == digest or _checkout_text_variant(target, current, None, {digest}):
+        if _matches_pin(target, current, digest):
             if target in owned:
                 changes[target] = None
         else:

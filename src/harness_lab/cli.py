@@ -1,11 +1,21 @@
 """The harness-lab command line entry point."""
 
 import argparse
+import json
 from pathlib import Path
 import sys
 
 from . import __version__
-from .setup import HARNESSES, apply_setup, setup_receipt, uninstall_setup
+from .setup import HARNESSES, apply_setup, published_root, setup_receipt, uninstall_setup
+
+
+def _reviewer_skill_ids(harness: str) -> list[str]:
+    roles = json.loads((published_root() / "setups/roles.json").read_bytes())
+    return sorted({
+        skill.get("host_ids", {}).get(harness, skill["id"])
+        for role in roles
+        for skill in role["skills"]
+    })
 
 
 def main(argv=None):
@@ -28,6 +38,7 @@ def main(argv=None):
         if args.command == "uninstall":
             removal = uninstall_setup(args.project, args.harness, legacy=args.legacy)
         else:
+            reviewer_skills = _reviewer_skill_ids(args.harness)
             result = apply_setup(args.project, args.harness)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"harness-lab: {error}\n")
@@ -48,6 +59,18 @@ def main(argv=None):
     else:
         print(f"Installed {args.harness} setup {result['release']} in {project}")
         print(f"Recorded manifest {result['manifest_sha256']} in {setup_receipt(args.harness)}")
+        skill_directory = result["skill_directory"]
+        skill_root = project / skill_directory
+        try:
+            missing = [skill for skill in reviewer_skills
+                       if not (skill_root / skill / "SKILL.md").is_file()]
+        except OSError as error:
+            print(f"Could not check project reviewer skills in {skill_directory} ({error})", file=sys.stderr)
+        else:
+            if missing:
+                print(f"Reviewer skills without a local SKILL.md under {skill_directory}")
+                for skill in missing:
+                    print(f"  {skill}")
     return 0
 
 

@@ -1,43 +1,15 @@
-"""Resolve a Harness Lab revision, then let uv install and manage the tool."""
+"""Install and manage Harness Lab with uv at a pinned commit."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
-from urllib.error import HTTPError
-from urllib.parse import quote
-from urllib.request import Request, urlopen
 
 REPOSITORY = "tseste/harness-lab"
-API = f"https://api.github.com/repos/{REPOSITORY}"
 WINDOWS = os.name == "nt"
-
-
-def github(path):
-    request = Request(f"{API}/{path}", headers={"User-Agent": "harness-lab-installer"})
-    with urlopen(request, timeout=30) as response:
-        return json.load(response)
-
-
-def resolve(revision):
-    if revision is None:
-        try:
-            revision = github("releases/latest")["tag_name"]
-        except HTTPError as error:
-            if error.code != 404:
-                raise
-            revision = "main"
-            print("No published release; using main.", flush=True)
-    commit = github(f"commits/{quote(revision, safe='')}")["sha"]
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise ValueError("GitHub did not return a full commit.")
-    if re.fullmatch(r"[0-9a-fA-F]{40}", revision) and commit != revision.lower():
-        raise ValueError("Resolved commit differs from the requested commit.")
-    return revision, commit
 
 
 def install(uv, commit, env):
@@ -81,10 +53,11 @@ def install(uv, commit, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("revision", nargs="?", help="vMAJOR.MINOR.PATCH or a full 40-hex commit; default: latest release or main")
+    parser.add_argument("commit", help="full 40-hex commit selected by the bootstrap script")
     args = parser.parse_args()
-    if args.revision and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-fA-F]{40}", args.revision):
-        parser.error("revision must be vMAJOR.MINOR.PATCH or a full 40-hex commit")
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", args.commit):
+        parser.error("commit must be a full 40-hex commit")
+    commit = args.commit.lower()
     env = os.environ.copy()
     if prefix := env.get("HARNESS_LAB_PREFIX"):
         prefix = Path(prefix).expanduser().resolve()
@@ -93,11 +66,10 @@ def main():
     if not uv:
         parser.error("uv is required; run install.sh or install.ps1 to bootstrap it")
     try:
-        revision, commit = resolve(args.revision)
-        print(f"Installing {revision} at commit {commit}", flush=True)
+        print(f"Installing Harness Lab at commit {commit}", flush=True)
         install(uv, commit, env)
-        print(f"Installed {revision} at commit {commit}")
-    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        print(f"Installed Harness Lab at commit {commit}")
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Installation failed: {error}\n")
 
 
