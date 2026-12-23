@@ -604,6 +604,26 @@ def correctness_metrics(*summaries):
     return metrics
 
 
+def correctness_changes(before, after, metrics):
+    regressed, improved = [], []
+    for key, label in metrics:
+        baseline, candidate = rate(before[key]), rate(after[key])
+        if candidate < baseline:
+            regressed.append(label)
+        elif candidate > baseline:
+            improved.append(label)
+    return regressed, improved
+
+
+def describe_correctness_changes(regressed, improved):
+    directions = []
+    if regressed:
+        directions.append("regressed on " + ", ".join(regressed))
+    if improved:
+        directions.append("scored higher on " + ", ".join(improved))
+    return "Inconclusive. In the measured attempts, the candidate " + " and ".join(directions) + "."
+
+
 def compare_results(before, after):
     a, b = summarize(before), summarize(after)
     complete = not a["infrastructure_failures"] and not b["infrastructure_failures"]
@@ -616,31 +636,24 @@ def compare_results(before, after):
     available = all(key in summary and rate(summary[key]) is not None
                     for summary in (a, b) for key, _ in correctness)
     matched = complete and matching_checks and available
-    regressed = [label for key, label in correctness
-                 if available and rate(b[key]) < rate(a[key])]
-    improved = [label for key, label in correctness
-                if available and rate(b[key]) > rate(a[key])]
-    # Comparable coverage comes first; no correctness gain cancels a regression.
     if not complete:
-        decision = "No decision: resolve execution or verifier failures and rerun."
+        decision = "No decision. Resolve execution or verifier failures and rerun."
     elif not available:
         decision = "No decision. Complete correctness results are required for both setups."
     elif aligned is None:
         decision = "No comparative decision. Rerun with matching trial coverage."
     elif not matching_checks:
         decision = "No decision. Both setups need matching verifier check coverage."
-    elif regressed:
-        decision = "Keep the baseline. The candidate regressed " + ", ".join(regressed)
-        decision += (" despite improving " + ", ".join(improved) if improved else "") + "."
-    elif br > ar:
-        decision = "Candidate improved this task in this pilot; confirm on more tasks before adoption."
-    elif improved:
-        decision = ("Candidate improved " + ", ".join(improved) + ", but task completion tied below full. "
-                    "Neither setup demonstrated a reliable solution on this task.")
-    elif ar == br == 1:
-        decision = "Both setups achieved full correctness; review the measured efficiency tradeoffs before adoption."
     else:
-        decision = "Correctness tied below full completion; neither setup demonstrated a reliable solution on this task."
+        regressed, improved = correctness_changes(a, b, correctness)
+        if regressed or improved:
+            decision = describe_correctness_changes(regressed, improved)
+            if ar == br and ar < 1:
+                decision += " Across both arms, task completion tied below full."
+        elif ar == br == 1:
+            decision = "Both setups achieved full correctness in the measured attempts."
+        else:
+            decision = "Correctness tied below full completion in the measured attempts."
     return a, b, matched, decision
 
 

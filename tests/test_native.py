@@ -48,6 +48,10 @@ elif sys.argv[1:2] == ["app-server"]:
                    "hooks/list": {"data": [{"hooks": []}]}, "plugin/list": {"marketplaces": []}}
         print(json.dumps({"id": message["id"], "result": results[message["method"]]}), flush=True)
 elif sys.argv[1:2] == ["exec"]:
+    if DISCOVERY == "failure":
+        print("SECRET_TOKEN", file=sys.stderr)
+        print(json.dumps({"type": "error", "message": "SECRET_TRACE"}))
+        sys.exit(17)
     assert "--ephemeral" in sys.argv and "--ignore-user-config" not in sys.argv
     assert 'model="fixture-model"' in sys.argv and 'model_reasoning_effort="low"' in sys.argv
     with open(os.devnull, "wb") as stream:
@@ -74,6 +78,44 @@ elif sys.argv[1:2] == ["exec"]:
 
 @unittest.skipIf(os.name == "nt", "The fixture uses an executable Python script")
 class NativeCodexTests(unittest.TestCase):
+    def test_private_diagnostics_refuse_redirected_state(self):
+        from unittest.mock import patch
+        from harness_lab.native_diagnostics import retain_evidence
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            redirect = root / "elsewhere"
+            redirect.mkdir()
+            (root / ".local").symlink_to(redirect)
+            row = {"error": "private"}
+            with patch.dict(os.environ, HOME=tmp):
+                result = retain_evidence("run", [("attempt", row, root / "events", root / "grades")])
+            self.assertEqual(result, (None, True))
+            self.assertEqual(list(redirect.iterdir()), [])
+            self.assertNotIn("evidence", row)
+
+    def test_native_error_retains_private_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report, raw, stdout = self.run_evaluation(root, discovery="failure")
+            self.assertNotIn("SECRET_", report + raw + stdout)
+            self.assertIn("17", report)
+            rows = json.loads(raw)["attempts"]
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                self.assertIn("17", row["failure_reason"])
+                self.assertIn(row["failure_reason"], report)
+                self.assertTrue(row["evidence"])
+            self.assertNotEqual(rows[0]["evidence"], rows[1]["evidence"])
+            logs = list(root.rglob("*.stderr"))
+            self.assertEqual(len(logs), 2)
+            for log in logs:
+                self.assertIn("SECRET_TOKEN", log.read_text())
+                self.assertFalse(log.parent.stat().st_mode & 0o077)
+                self.assertFalse(log.stat().st_mode & 0o077)
+                self.assertFalse(log.is_relative_to(root / "project"))
+            self.assertTrue(any("SECRET_TRACE" in f.read_text() for f in root.rglob("*.jsonl")))
+
     def run_evaluation(self, root, source=None, change_type=None, *, suite=False, existing=False, discovery="normal", portable=False):
         project = root / "project"
         project.mkdir()
@@ -110,6 +152,11 @@ class NativeCodexTests(unittest.TestCase):
              "--agent-version", "0.172.0", "--reasoning-effort", "low", "--timeout-seconds", "20"],
             cwd=project, env=env, capture_output=True, text=True, timeout=60,
         )
+        if discovery == "failure":
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            path, = project.glob(report_pattern)
+            records, = project.glob("*.attempts.json")
+            return path.read_text(), records.read_text(), result.stdout
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         (report_path,) = project.glob(report_pattern)
         self.assertIn(str(report_path), result.stdout)
@@ -151,6 +198,13 @@ class NativeCodexTests(unittest.TestCase):
         for row in attempts:
             self.assertIn("observed", row)
             self.assertEqual(row["execution_status"], "completed")
+            if row["status"] == "passed":
+                self.assertIsNone(row.get("evidence"))
+            elif row["status"] == "failed" and sys.platform == "linux":
+                private = root / "home/.local/state/harness-lab/evidence" / row["evidence"]
+                self.assertTrue((private / "codex.jsonl").is_file())
+                self.assertTrue(list(private.glob("*.log")))
+                self.assertIn(row["failure_reason"], report_path.read_text())
             if not suite:
                 self.assertEqual(row["task"], "release-verification")
                 self.assertEqual(row["status"], "passed")
@@ -284,7 +338,8 @@ class NativeCodexTests(unittest.TestCase):
                 ("feature-parity", True), ("feature-parity", False),
                 ("monitoring-regression", False), ("monitoring-regression", True),
             ])
-            self.assertIn("Keep the baseline. Correctness regressed on serving.", report)
+            self.assertIn("regressed on serving", report)
+            self.assertIn("inconclusive", report.lower())
             self.assertIn("| Task completion | 1/3 (33.3%) | 0/3 (0.0%) |", report)
             self.assertIn("| Existing behavior (P2P) | 13/13 (100.0%) | 13/13 (100.0%) |", report)
             self.assertEqual(report.count("\n| Local checks |"), 4)

@@ -182,18 +182,32 @@ class ReportDecisionTests(unittest.TestCase):
         self.assertIn("| Median total tokens | 20 (n=2) | 5 (n=1) | N/A |", markdown)
         self.assertTrue(all(change is None for change in report["relative_changes"].values()))
 
+    def test_one_extra_completion_is_inconclusive_in_either_direction(self):
+        from harness_lab.native import suite_decision
+        from harness_lab.evaluation import compare_results
+
+        zero = [dict(self.row(1), task="a", trial=str(i)) for i in range(3)]
+        one = [dict(self.row(3, status="passed"), task="a", trial="0"), *zero[1:]]
+        for before, after in ((zero, one), (one, zero)):
+            result = compare_results(before, after)
+            self.assertTrue(result[2])
+            for decision in (result[3], suite_decision([("a", result)])):
+                self.assertIn("inconclusive", decision.lower())
+                self.assertNotRegex(decision.lower(), "keep the baseline|candidate improved|adopt")
+
     def test_equal_incomplete_completion_does_not_hide_f2p_regression(self):
         report, markdown = self.report([self.row(1), self.row(2)], [self.row(0), self.row(0)])
         self.assertEqual(report["before"]["completion"], {"passed": 0, "total": 2})
         self.assertEqual(report["after"]["completion"], {"passed": 0, "total": 2})
-        self.assertEqual(report["decision"], "Keep the baseline. The candidate regressed new behavior (F2P).")
+        self.assertIn("new behavior (F2P)", report["decision"])
+        self.assertIn("inconclusive", report["decision"].lower())
         self.assertIn("| New behavior (F2P) | 3/6 (50.0%) | 0/6 (0.0%) | -50.0 pp |", markdown)
 
     def test_partial_f2p_gain_does_not_claim_a_reliable_task_solution(self):
         report, _ = self.report([self.row(0), self.row(0)], [self.row(1), self.row(2)])
-        self.assertIn("Candidate improved new behavior (F2P)", report["decision"])
+        self.assertIn("new behavior (F2P)", report["decision"])
         self.assertIn("task completion tied below full", report["decision"])
-        self.assertIn("Neither setup demonstrated a reliable solution", report["decision"])
+        self.assertIn("inconclusive", report["decision"].lower())
 
     def test_competing_correctness_changes_name_both_directions(self):
         partial = [self.row(2), self.row(2)]
@@ -206,12 +220,14 @@ class ReportDecisionTests(unittest.TestCase):
         for before, after, regressed, improved in cases:
             with self.subTest(regressed=regressed):
                 report, _ = self.report(before, after)
-                self.assertEqual(report["decision"],
-                                 f"Keep the baseline. The candidate regressed {regressed} despite improving {improved}.")
+                self.assertIn("regress", report["decision"].lower())
+                self.assertIn(regressed, report["decision"])
+                self.assertIn(improved, report["decision"])
+                self.assertIn("inconclusive", report["decision"].lower())
 
     def test_full_correctness_and_completion_improvement_retain_pilot_limits(self):
         passed = [self.row(3, status="passed")]
-        for before, expected in (([self.row(2)], "Candidate improved this task in this pilot"),
+        for before, expected in (([self.row(2)], "Inconclusive"),
                                  (passed, "Both setups achieved full correctness")):
             with self.subTest(expected=expected):
                 report, _ = self.report(before, passed)

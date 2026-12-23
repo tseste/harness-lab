@@ -13,16 +13,19 @@ from string import Template
 import subprocess
 import tempfile
 import time
+import traceback
 from uuid import uuid4
 
+from . import __version__
 from .evaluation import (GROUPS, SCHEMA, baseline_table, compare_results, comparison_table, copy_input,
-                         correctness_metrics, fingerprint, freeze_task, grade, inventory, rate, record_attempt,
-                         score_trial, summarize, verifier_score)
+                         correctness_changes, correctness_metrics, describe_correctness_changes, fingerprint,
+                         freeze_task, grade, inventory, rate, record_attempt, score_trial, summarize, verifier_score)
 from .execution import read_usage
 from .exposure import (comparison_warning, observed_skill_changes, prompt_skill_paths, skill_exposure,
                        skill_identity, skill_name)
 from .grading import GROUP_TIMEOUT_SECONDS
 from .measurement import align_attempts, final_diff, snapshot
+from .native_diagnostics import retain_evidence
 from .native_isolation import NativeContext, copy_context, file_hash
 from .reporting import build_report, public_attempt, render_measurements
 
@@ -40,7 +43,7 @@ async def config_observations(codex, workspace, overrides, *, env=None):
     }
     messages = [
         {"id": 0, "method": "initialize",
-         "params": {"clientInfo": {"name": "harness_lab", "version": "0.1.0"},
+         "params": {"clientInfo": {"name": "harness_lab", "version": __version__},
                     "capabilities": {"experimentalApi": True}}},
         {"method": "initialized"},
         *({"id": key, "method": method, "params": params} for key, (method, params) in queries.items()),
@@ -159,7 +162,7 @@ def observe(codex, workspace, overrides, selected_instructions=None, *, env=None
 def execute(codex, workspace, prompt, overrides, timeout, events, *, env=None):
     command = [*codex, "exec", "--ephemeral", "--json", "--color", "never", "--skip-git-repo-check",
                *overrides, "-"]
-    with events.open("wb") as stdout, events.with_suffix(".stderr").open("wb") as stderr:
+    with events.open("xb") as stdout, events.with_suffix(".stderr").open("xb") as stderr:
         started = time.monotonic()
         with subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,
                               start_new_session=os.name != "nt") as process:
@@ -277,20 +280,20 @@ def suite_decision(comparisons, *, task_groups=None):
     task_groups = task_groups or {}
     for name, (before, after, matched, _) in comparisons:
         omitted = set(GROUPS) - set(task_groups.get(name, GROUPS))
-        keys = [key for key, _ in correctness_metrics(before, after) if key not in omitted]
-        if not matched or any(rate(arm[key]) is None for arm in (before, after) for key in keys):
+        metrics = [(key, label) for key, label in correctness_metrics(before, after) if key not in omitted]
+        if not matched or any(key not in arm or rate(arm[key]) is None
+                              for arm in (before, after) for key, _ in metrics):
             return "No suite decision. Every problem needs comparable correctness results."
-        if any(rate(after[key]) < rate(before[key]) for key in keys):
+        problem_regressed, problem_improved = correctness_changes(before, after, metrics)
+        if problem_regressed:
             regressed.append(name)
-        if any(rate(after[key]) > rate(before[key]) for key in keys):
+        if problem_improved:
             improved.append(name)
-    if regressed:
-        return "Keep the baseline. Correctness regressed on " + ", ".join(regressed) + "."
-    if improved:
-        return "Candidate improved correctness on " + ", ".join(improved) + ". Review the results before adoption."
+    if regressed or improved:
+        return describe_correctness_changes(regressed, improved)
     if all(rate(after["completion"]) == 1 for _, (_, after, _, _) in comparisons):
-        return "Both setups completed every attempt. Review the measured efficiency tradeoffs before adoption."
-    return "Correctness tied below full completion. Review the incomplete problems before adoption."
+        return "Both setups completed every measured attempt."
+    return "Correctness tied below full completion in the measured attempts."
 
 
 def task_identity(task):
@@ -407,7 +410,8 @@ def write_report(destination, settings, change, results, attempts, *, change_rec
                f"- Codex `{settings['agent_version']}` with model `{settings['model']}`",
                f"- Reasoning effort `{settings['reasoning_effort']}` and timeout `{settings['timeout_seconds']} s`",
                f"- Profile `{settings['profile']}` · Attempt isolation `{isolation}`",
-               f"- Attempt records `{records.name}`"]
+               f"- Attempt records `{records.name}`",
+               *(f"- {warning}" for warning in settings.get("profile_warnings", ()))]
     if change is None:
         if isolation != "verified":
             context.append("- Exploratory measurement")
@@ -493,7 +497,8 @@ def run(tasks, settings, source, binary, python, runtime, destination, *, change
                                    "evaluation_sha256": file_hash(driver.with_name("evaluation.py")),
                                    "grading_sha256": file_hash(driver.with_name("grading.py"))}
     settings["execution_sha256"] = fingerprint({name: file_hash(driver.with_name(name))
-                                                for name in ("execution.py", "native_isolation.py", "exposure.py",
+                                                for name in ("execution.py", "native_isolation.py",
+                                                             "native_diagnostics.py", "exposure.py",
                                                              "measurement.py", "codex_telemetry.py")})
     destination.parent.mkdir(parents=True, exist_ok=True)
     overrides = ["-c", "model=" + json.dumps(settings["model"]),
@@ -502,7 +507,7 @@ def run(tasks, settings, source, binary, python, runtime, destination, *, change
     with tempfile.TemporaryDirectory(prefix="harness-lab-inputs-") as assets, \
             tempfile.TemporaryDirectory(prefix=".harness-lab-eval-", dir=Path.cwd()) as trials:
         assets, trials = Path(assets).resolve(), Path(trials).resolve()
-        context = NativeContext(assets, binary, settings)
+        context = NativeContext(assets, binary, settings, verifiers=(task["verifier"] for task in tasks))
         selected_instructions = {}
         change = change_record = None
         replacement = None
@@ -526,6 +531,7 @@ def run(tasks, settings, source, binary, python, runtime, destination, *, change
             frozen_tasks.append((freeze_task(task, task_assets), task_assets))
         results = []
         attempts = []
+        failures = []
         arms = ("baseline", "candidate") if change_type else ("baseline",)
         repeats = settings["repeats"]
         for index, (task, task_assets) in enumerate(frozen_tasks):
@@ -536,6 +542,8 @@ def run(tasks, settings, source, binary, python, runtime, destination, *, change
                     name = f"trial-{repeat:03d}"
                     attempt = f"problem-{index}-{arm}-{name}"
                     state = assets / attempt
+                    events = task_assets / f"{arm}-{name}.jsonl"
+                    grading = task_assets / f"{arm}-{name}"
                     print(f"{task['name']} · {arm}: trial {repeat}/{repeats}", flush=True)
                     workspace = trials / attempt
                     observed, exposure = dict.fromkeys(OBSERVATIONS), None
@@ -569,9 +577,10 @@ def run(tasks, settings, source, binary, python, runtime, destination, *, change
                         before = snapshot(workspace)
                         setup_seconds = time.monotonic() - started
                         row = execute(command, workspace, task["prompt"], overrides, settings["timeout_seconds"],
-                                      task_assets / f"{arm}-{name}.jsonl", env=env)
-                    except (OSError, ValueError, subprocess.SubprocessError) as error:
-                        row = {"status": "setup_error" if setup_seconds is None else "error", "error": str(error)}
+                                      events, env=env)
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        row = {"status": "setup_error" if setup_seconds is None else "error",
+                               "error": traceback.format_exc()}
                         if setup_seconds is None:
                             setup_seconds = time.monotonic() - started
                     row.update(final_diff(before, workspace))
@@ -579,16 +588,22 @@ def run(tasks, settings, source, binary, python, runtime, destination, *, change
                     row.update(arm=arm, observed=observed, profile=settings["profile"], isolation=isolation)
                     if exposure is not None:
                         row["skill_exposure"] = exposure
-                    row = score_trial(row, task, name, started, workspace, task_assets / f"{arm}-{name}",
-                                      python, runtime, grade_native)
+                    row = score_trial(row, task, name, started, workspace, grading, python, runtime, grade_native)
                     record_attempt(row, run_id, attempt, setup_sha256, setup_seconds)
                     rows[arm].append(row)
                     attempts.append(row)
+                    if row["status"] != "passed":
+                        failures.append((attempt, row, events, grading))
             results.append((task, rows))
+        evidence, incomplete_evidence = retain_evidence(run_id, failures)
         decision, records = write_report(destination, settings, change, results, attempts,
                                          change_record=change_record, change_type=change_type)
     print(f"Report: {destination}", flush=True)
     print(f"Attempt records: {records}", flush=True)
+    if evidence is not None:
+        print(f"Private failure evidence: {evidence}", flush=True)
+    if incomplete_evidence:
+        print("Some failure evidence could not be saved to ~/.local/state/harness-lab/evidence.", flush=True)
     if decision is not None:
         print(decision, flush=True)
     return 2 if any(row["status"] not in {"passed", "failed", "timeout"} for row in attempts) else 0

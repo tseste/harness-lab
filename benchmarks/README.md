@@ -1,6 +1,6 @@
 # Benchmarks
 
-Use a benchmark to measure your agent setup or decide whether to adopt a change. For comparisons, run the same problems on the same harness and model with both setups. Check correctness first, then compare time and token use across comparable attempts.
+Use a benchmark to measure your agent setup or gather evidence about a proposed change. For comparisons, run the same problems on the same harness and model with both setups. Check correctness first, then compare time and token use across comparable attempts.
 
 ## Select tasks
 
@@ -82,13 +82,17 @@ harness-lab eval --harness codex --task release-verification \
 
 `--profile everyday` is the native default. It freezes selected user and project configuration, instructions, and skills for the run. `--profile clean` keeps native authentication and starts without user or project context. Both profiles start each attempt with fresh task files. The runner adds the supplied skill only to candidate attempts and alternates arm order. Use `--agent-version` to require an exact CLI version.
 
+Everyday user profile symlinks must resolve to specific inputs within `HOME` or `CODEX_HOME`. The runner rejects hard links and symlinks to credentials, private state, benchmark data, diagnostic evidence, or broad directories. Project context must use regular files and directories without symlinks. Attempts use a restricted `PATH` and environment. The report warns when configured hooks or MCP commands may depend on host files or tools that the attempt cannot access. Use `--profile clean` to omit the everyday inputs.
+
 Linux with bubblewrap provides verified native filesystem isolation. Native trials retain network access. Without bubblewrap, native runs are exploratory because Codex can still access host files beyond the copied context.
 
-`--repeats` applies to each problem in each arm. The baseline example runs three attempts. The comparison runs three baseline and three candidate attempts. With `--task implement --perspective ml`, a comparison with three repeats runs 18 attempts and produces one report. A correctness regression on any problem leads to a recommendation to keep the baseline when every problem has comparable results.
+`--repeats` applies to each problem in each arm. The baseline example runs three attempts. The comparison runs three baseline and three candidate attempts. With `--task implement --perspective ml`, a comparison with three repeats runs 18 attempts and produces one report. For comparable attempts, the report identifies observed correctness gains, regressions, and ties. Differences in measured correctness are inconclusive without a statistical protocol. The experiment owner decides whether to adopt a change.
 
 Use `--change instructions ./candidate.md` to test a complete replacement for the Git project root’s `AGENTS.md`. This requires the everyday profile and Linux with bubblewrap. The report includes the unified diff and the observed instruction text match. `--skill DIR` remains a shortcut for `--change skill DIR`.
 
 The runner prints the paths to the Markdown report and the JSON attempt records. The Markdown report goes in the current directory or at the file passed to `--output`. The records are saved beside it as `<report>.attempts.json`, with a unique filename if that path already exists. The report includes per-attempt results, usage, and the startup context that the installed Codex CLI exposes. Codex versions vary in the diagnostics they provide. Data-only grading uses the trusted task verifier. Tasks that execute submitted code require Linux and bubblewrap.
+
+When a native attempt fails or times out, available raw diagnostics are saved under `~/.local/state/harness-lab/evidence/<run>/<attempt>/`. The attempt records include a relative reference when evidence was saved. The runner creates private directories and files with owner-only permissions and warns when it cannot save some evidence. These permissions limit access by other ordinary user accounts. Processes running as the same user and privileged users can still read the diagnostics.
 
 For Claude Code, OpenCode, and Hermes, use the [manual subscription walkthrough](subscriptions.md).
 

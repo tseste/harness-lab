@@ -67,6 +67,59 @@ class IsolationTests(unittest.TestCase):
                     NativeContext(assets, binary, settings)
             self.assertFalse(list(assets.rglob("reference-secret")))
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX links")
+    def test_profile_links_are_frozen_without_following_links_into_cache(self):
+        from harness_lab.native_isolation import NativeContext, file_hash
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            profile = home / ".codex"
+            (profile / "skills").mkdir(parents=True)
+            skill = home / "dotfiles/example"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("frozen")
+            guide = home / "dotfiles/guide"
+            guide.write_text("instructions")
+            (profile / "AGENTS.md").symlink_to(guide)
+            (profile / "skills/example").symlink_to(skill)
+            (profile / "config.toml").write_text('[mcp_servers.local]\ncommand="/home/alice/private/hidden-server"')
+            cache = home / "cache"
+            cache.mkdir()
+            binary = root / "codex"
+            binary.write_text("fixture")
+            settings = {"profile": "everyday", "agent_binary_sha256": file_hash(binary)}
+            with patch.dict(os.environ, HOME=str(home), CODEX_HOME=str(profile), HARNESS_LAB_CACHE=str(cache)):
+                assets = root / "assets"
+                assets.mkdir()
+                context = NativeContext(assets, binary, settings)
+                guide.write_text("changed")
+                self.assertEqual((context.profile / "AGENTS.md").read_text(), "instructions")
+                self.assertEqual((context.profile / "skills/example/SKILL.md").read_text(), "frozen")
+                self.assertFalse(any(f.is_symlink() for f in context.profile.rglob("*")))
+                self.assertTrue(settings["profile_warnings"])
+                self.assertNotIn("/home/alice", json.dumps(settings))
+                (skill / "indirect").symlink_to(cache)
+                other = root / "other"
+                other.mkdir()
+                with self.assertRaisesRegex(ValueError, "(?i)cache"):
+                    NativeContext(other, binary, settings)
+                (skill / "indirect").unlink()
+                for name in (".local/state/harness-lab/evidence", "local-verifier"):
+                    protected = home / name
+                    protected.mkdir(parents=True)
+                    (skill / "indirect").symlink_to(protected)
+                    state = root / protected.name
+                    state.mkdir()
+                    with self.assertRaisesRegex(ValueError, "protected"):
+                        NativeContext(state, binary, settings, verifiers=(home / "local-verifier",))
+                    (skill / "indirect").unlink()
+                (skill / "indirect").symlink_to(skill)
+                third = root / "third"
+                third.mkdir()
+                with self.assertRaisesRegex(ValueError, "--profile clean"):
+                    NativeContext(third, binary, settings)
+
     def test_native_boundaries(self):
         for profile in ("everyday", "clean"):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:

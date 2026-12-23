@@ -17,6 +17,14 @@ _TOTALS = {
 }
 _SHA = r"[0-9a-f]{64}"
 _NAME = r"[\w.@:+-]+"
+_EVIDENCE = r"[0-9a-f]{32}/problem-[0-9]+-(?:baseline|candidate)-trial-[0-9]{3,}"
+_FAILURE_REASONS = {
+    "setup_error": "Attempt setup failed.",
+    "error": "Agent execution failed.",
+    "timeout": "Agent exceeded the time limit.",
+    "grader_error": "Verifier execution failed.",
+    "failed": "One or more checks failed.",
+}
 _OBSERVATIONS = {
     "Project instructions": rf"(?P<label>AGENTS\.md context)(?P<digest> \(SHA-256 {_SHA}\))",
     "Selected AGENTS.md": (r"(?P<label>Full text observed|Full text absent from rendered instructions|"
@@ -105,6 +113,15 @@ def _skill_exposure(value):
     }
 
 
+def _failure_reason(record):
+    status = record.get("status")
+    if status == "error" and type(code := record.get("exit_code")) is int:
+        return f"Agent process exited with code {code}."
+    if status == "grader_error" and record.get("execution_status") == "timeout":
+        return "Agent exceeded the time limit and verifier execution failed."
+    return _FAILURE_REASONS.get(status)
+
+
 def public_attempt(row):
     """Keep only measurement fields and structured references, with no raw process output."""
     record = {
@@ -145,6 +162,10 @@ def public_attempt(row):
             })
     if isinstance(row.get("skill_exposure"), dict):
         record["skill_exposure"] = _skill_exposure(row["skill_exposure"])
+    if reason := _failure_reason(record):
+        record["failure_reason"] = reason
+        evidence = _text(row.get("evidence"), _EVIDENCE)
+        record["evidence"] = evidence if evidence == record.get("attempt_id") else None
     return record
 
 
@@ -222,8 +243,13 @@ def _attempts(rows):
             groups.append("local")
         checks = " · ".join(f"{_CHECK_LABELS[group]} {_score(score) if (score := tests.get(group)) else '—'}"
                             for group in groups)
+        outcome = row["status"]
+        if reason := row.get("failure_reason"):
+            outcome += f"<br>{reason}"
+        if evidence := row.get("evidence"):
+            outcome += f"<br>`{evidence}`"
         table.append((
-            row["task"], row.get("arm", "baseline"), row.get("trial") or "—", row["status"], checks,
+            row["task"], row.get("arm", "baseline"), row.get("trial") or "—", outcome, checks,
             display_metrics("files_touched"), display_metrics("lines_added", "lines_deleted"),
             display_metrics("binary_files"), display_metrics("tokens", "input_tokens", "output_tokens",
                                                             "cached_input_tokens"),
@@ -314,7 +340,10 @@ def render_measurements(data, rows):
         lines += ["", "Task regressions · Unavailable"]
 
     lines += ["", "## Attempt measurements", "", *_attempts(rows),
-              "", "— indicates an unavailable measurement. Cached input is already included in input tokens.",
+              "", "— indicates an unavailable measurement. Cached input is already included in input tokens."]
+    if any(row.get("evidence") for row in rows):
+        lines += ["", "Private evidence references are relative to the directory printed by the CLI."]
+    lines += [
               "", "## Measurement summary", "",
               "Values show median, observed range, and measured attempts out of assigned attempts.", "",
               *_summary_table(arms)]
