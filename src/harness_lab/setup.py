@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 from importlib import metadata
 import json
@@ -19,6 +19,7 @@ from .setup_layout import GUIDE_NAMES, HARNESSES, PROJECT_LAYOUT, guide_director
 
 _ROLE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
+_DEFAULT_BUILD = Path("builds/staff-engineer")
 
 # Canonical target/hash maps from the v0.2.0 setup, the first per-harness receipt format.
 _PUBLISHED_FILE_MAPS = {
@@ -52,13 +53,24 @@ def _file_map_digest(pins: dict[str, str]) -> str:
 
 
 def published_root() -> Path:
-    source = Path(__file__).resolve().parents[2]
-    if (source / "setups/manifest.json").is_file():
+    package = Path(__file__).resolve().parent
+    source = package.parents[1] / _DEFAULT_BUILD
+    if (source / "manifest.json").is_file():
         return source
-    bundled = Path(__file__).resolve().parent / "data/published"
-    if (bundled / "setups/manifest.json").is_file():
+    bundled = package / "data" / _DEFAULT_BUILD
+    if (bundled / "manifest.json").is_file():
         return bundled
-    raise ValueError("Published setup assets are missing. Reinstall harness-lab.")
+    raise ValueError("Bundled staff-engineer build is missing. Reinstall harness-lab.")
+
+
+def resolve_build(path: Path) -> Path:
+    """Resolve an explicitly selected build directory."""
+    if path == _DEFAULT_BUILD and not path.exists() and not _linked_path(path):
+        return published_root()
+    manifest = path / "manifest.json"
+    if not path.is_dir() or not manifest.is_file() or _linked_path(manifest):
+        raise ValueError(f"Expected a build directory with a regular manifest.json: {path}")
+    return path.resolve(strict=True)
 
 
 def _reserved_windows_name(value: str) -> bool:
@@ -100,12 +112,15 @@ def _read_json(path: Path) -> dict:
 
 def load_manifest(manifest_path: Path | None = None) -> dict:
     """Read the default manifest without modifying a project."""
-    path = Path(manifest_path) if manifest_path else published_root() / "setups/manifest.json"
+    path = Path(manifest_path) if manifest_path else published_root() / "manifest.json"
     return _manifest(path.read_bytes(), path)
 
 
 def _manifest(content: bytes, path: Path) -> dict:
     manifest = _decode_json(content, path)
+    release = manifest.get("release")
+    if not isinstance(release, str) or not release.strip() or not release.isprintable():
+        raise ValueError(f"Expected a nonempty release label in the build manifest: {path}")
     harnesses = manifest.get("harnesses")
     if not isinstance(harnesses, dict) or set(harnesses) != set(HARNESSES):
         raise ValueError("The published manifest must define every supported harness.")
@@ -213,8 +228,11 @@ def _allowed_target(target: str, harness: str, scope: str, guide_dir: str) -> bo
 
 
 def _publication(harness: str, manifest_path: Path | None) -> tuple[Path, dict, dict, dict, str, str]:
-    path = Path(manifest_path).resolve() if manifest_path else published_root() / "setups/manifest.json"
-    root = path.parent.parent
+    path = Path(manifest_path) if manifest_path else published_root() / "manifest.json"
+    root = path.parent.resolve(strict=True)
+    path = root / path.name
+    if not path.is_file() or _linked_path(path):
+        raise ValueError(f"Expected a regular build manifest: {path}")
     manifest_bytes = path.read_bytes()
     manifest = _manifest(manifest_bytes, path)
     entry = manifest["harnesses"][harness]
@@ -290,10 +308,11 @@ def _change(path: Path, content: bytes | None) -> None:
 
 
 def _commit(project: Path, receipt: str, observed: dict[str, bytes | None],
-            changes: dict[str, bytes | None], *, restore_on_error: bool = False) -> None:
+            changes: dict[str, bytes | None], *, restore_on_error: bool = False,
+            already_locked: bool = False) -> None:
     if not changes:
         return
-    with _setup_lock(project, receipt):
+    with nullcontext() if already_locked else _setup_lock(project, receipt):
         for name, previous in observed.items():
             if _read_optional(_safe_destination(project, name)) != previous:
                 raise ValueError(f"Setup changed during the operation. Retry after checking {name}.")
@@ -318,9 +337,11 @@ def _commit(project: Path, receipt: str, observed: dict[str, bytes | None],
                     try:
                         path = _safe_destination(project, name)
                         current = _read_optional(path)
+                        if current == observed[name]:
+                            continue
                         if current == changes[name]:
                             _change(path, observed[name])
-                        elif current != observed[name]:
+                        else:
                             failed.append(name)
                     except (OSError, ValueError):
                         failed.append(name)
@@ -332,21 +353,30 @@ def _commit(project: Path, receipt: str, observed: dict[str, bytes | None],
 
 def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = None) -> dict:
     """Install pinned assets and return the persisted harness receipt."""
+    project = _project_root(project, harness)
+    record, observed, changes = _plan_setup(project, harness, manifest_path)
+    _commit(project, setup_receipt(harness), observed, changes, restore_on_error=True)
+    return record
+
+
+def _plan_setup(project: Path, harness: str, manifest_path: Path | None, *, clean: bool = False):
     from .setup_guidance import install_guidance
     from .setup_legacy import has_legacy_setup
 
-    project = _project_root(project, harness)
     root, manifest, host, targets, manifest_hash, host_hash = _publication(harness, manifest_path)
     if host.get("requires_git_root") and not (project / ".git").exists():
         raise ValueError("Hermes project skills require the Git checkout root. Pass it to --project.")
 
     relative = setup_receipt(harness)
-    state_path = _safe_destination(project, relative)
-    state = _read_optional(state_path)
+    def observe(name):
+        destination = _safe_destination(project, name)
+        return None if clean else _read_optional(destination)
+
+    state = observe(relative)
     hashes = {name: asset["sha256"] for name, asset in targets.items()}
-    previous = _receipt(state, state_path, host, hashes) if state is not None else None
-    if previous is None and has_legacy_setup(project, harness):
-        raise ValueError(_legacy_message(harness) + " Then run setup again.")
+    previous = _receipt(state, project / relative, host, hashes) if state is not None else None
+    if not clean and previous is None and has_legacy_setup(project, harness):
+        raise ValueError(_legacy_message(harness) + " Then run apply again.")
     old_hashes = previous["files"] if previous else {}
     owned = set(previous["owned_files"]) if previous else set()
     observed = {relative: state}
@@ -354,7 +384,7 @@ def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = Non
     conflicts = []
     for target, asset in sorted(targets.items()):
         content = _checked_content(root, asset)
-        current = _read_optional(_safe_destination(project, target))
+        current = observe(target)
         observed[target] = current
         if current is None:
             owned.add(target)
@@ -366,9 +396,10 @@ def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = Non
             elif not matches_new:
                 conflicts.append(target)
     if conflicts:
-        raise ValueError("Existing files differ. Preserve or reconcile them before setup:\n" + "\n".join(conflicts))
+        raise ValueError("Existing files differ. Preserve or reconcile them before applying the build:\n"
+                         + "\n".join(conflicts))
     for target in sorted(owned - hashes.keys()):
-        current = _read_optional(_safe_destination(project, target))
+        current = observe(target)
         observed[target] = current
         if current is not None and _matches_pin(target, current, old_hashes[target]):
             changes[target] = None
@@ -378,7 +409,7 @@ def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = Non
     if instructions in hashes:
         metadata = {"guidance_sha256": hashes[instructions]}
     else:
-        current = _read_optional(_safe_destination(project, instructions))
+        current = observe(instructions)
         observed[instructions] = current
         guidance, metadata = install_guidance(harness, current, host["setup_directory"], previous)
         if guidance != current:
@@ -406,8 +437,7 @@ def apply_setup(project: Path, harness: str, *, manifest_path: Path | None = Non
         else:
             # Record ownership before writing assets so an interrupted install can resume.
             changes = {relative: encoded, **changes}
-    _commit(project, relative, observed, changes, restore_on_error=True)
-    return record
+    return record, observed, changes
 
 
 def _legacy_message(harness: str) -> str:

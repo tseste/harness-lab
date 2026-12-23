@@ -14,12 +14,14 @@ import tomllib
 from .acquisition import cache_root
 from .evaluation import DATA, IGNORED, LOCAL_CHECKS, SOURCE_DATA, copy_input, fingerprint, inventory
 from .execution import mask_mounted_directories
+from .setup_layout import GUIDE_NAMES, guide_directory
 
 
 USER_FILES = ("AGENTS.md", "AGENTS.override.md", "config.toml", "hooks.json")
 USER_DIRECTORIES = ("skills", "agents", "rules", "plugins")
 PROJECT_INPUTS = (".agents/skills", ".codex/skills", ".codex/agents", ".codex/rules",
                   ".codex/config.toml", ".codex/hooks.json")
+PROJECT_GUIDES = tuple(f"{guide_directory('codex')}/{name}" for name in GUIDE_NAMES)
 ENV_KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "HTTP_PROXY", "HTTPS_PROXY",
             "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy")
 SYSTEM_FILES = ("/etc/passwd", "/etc/group", "/etc/hosts", "/etc/resolv.conf",
@@ -273,6 +275,8 @@ class NativeContext:
             for layer in layers:
                 for name in PROJECT_INPUTS:
                     self._snapshot_project(layer, name)
+                for name in PROJECT_GUIDES:
+                    self._snapshot_project(layer, name, file_only=True)
                 project_settings = config(self.project_context / layer.relative_to(self.project_base)
                                           / ".codex" / "config.toml")
                 configurations.append(project_settings)
@@ -296,7 +300,7 @@ class NativeContext:
         if installed_binary:
             settings["native_executable_sha256"] = binary_hash
 
-    def _snapshot_project(self, layer, name):
+    def _snapshot_project(self, layer, name, *, file_only=False):
         path = layer / name
         if path.is_symlink() or path.exists():
             if path.is_symlink() or path.resolve(strict=True) != path:
@@ -305,6 +309,8 @@ class NativeContext:
                 raise ValueError(f"Native context overlaps the benchmark cache: {path}")
             if overlaps(path, self.protected_paths):
                 raise ValueError("Native project context overlaps protected benchmark or diagnostic evidence")
+            if file_only and not path.is_file():
+                raise ValueError(f"Native project guide needs a regular file: {path}")
             target = self.project_context / path.relative_to(self.project_base)
             copy_context(path, target)
             self.project_mounts[path] = target

@@ -7,12 +7,13 @@ on:
       - install.ps1
       - install.sh
       - scripts/install.py
-      - setups/**
+      - builds/staff-engineer/**
       - src/harness_lab/**
       - benchmarks/index/**
       - pyproject.toml
       - uv.lock
       - .gitattributes
+      - tests/test_clean_apply.py
       - tests/test_setup.py
       - tests/test_lifecycle.py
       - .github/workflows/windows-install.yml
@@ -60,13 +61,13 @@ jobs:
           & $python -I -c "import sys, pytest; assert sys.version_info >= (3, 11); assert pytest.__version__ == '9.1.0'; print(sys.version); print('pytest', pytest.__version__)"
           if ($LASTEXITCODE -ne 0) { throw 'Evaluation dependencies failed' }
 
-      - name: Apply every setup and preserve existing CRLF guidance
+      - name: Apply the bundled build to every harness and preserve existing CRLF guidance
         run: |
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
           $launcher = Join-Path $env:HARNESS_LAB_PREFIX 'bin/harness-lab.exe'
-          $manifest = Get-Content -LiteralPath 'setups/manifest.json' -Raw | ConvertFrom-Json
-          $manifestHash = (Get-FileHash -LiteralPath 'setups/manifest.json' -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifest = Get-Content -LiteralPath 'builds/staff-engineer/manifest.json' -Raw | ConvertFrom-Json
+          $manifestHash = (Get-FileHash -LiteralPath 'builds/staff-engineer/manifest.json' -Algorithm SHA256).Hash.ToLowerInvariant()
           $original = [Text.Encoding]::UTF8.GetBytes("Existing project rules.`r`nSecond line.`r`n")
           foreach ($harness in 'codex', 'claude-code', 'opencode', 'hermes') {
             $project = Join-Path $env:RUNNER_TEMP "Harness Lab project $harness"
@@ -78,8 +79,13 @@ jobs:
               git -c init.templateDir= init --quiet $project
               if ($LASTEXITCODE -ne 0) { throw 'Hermes Git initialization failed' }
             }
-            & $launcher setup $harness --project $project
-            if ($LASTEXITCODE -ne 0) { throw "$harness setup failed" }
+            Push-Location $project
+            try {
+              & $launcher apply --harness $harness builds/staff-engineer --project $project
+            } finally {
+              Pop-Location
+            }
+            if ($LASTEXITCODE -ne 0) { throw "$harness apply failed" }
             $scope = if ($harness -eq 'claude-code') { '.claude' } else { ".$harness" }
             $statePath = Join-Path $project "$scope/harness-lab/setup.json"
             $record = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
@@ -115,17 +121,15 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $python = Join-Path $env:HARNESS_LAB_PREFIX 'lib/harness-lab/tools/harness-lab/Scripts/python.exe'
-          & $python -I -m unittest discover -s tests -p test_setup.py -v 2>&1 | Tee-Object -Variable testOutput
-          $testExit = $LASTEXITCODE
-          if ($testExit -eq 0) {
-            & $python -I -m unittest discover -s tests -p test_lifecycle.py -v 2>&1 | Tee-Object -Variable testOutput
+          foreach ($suite in 'test_setup.py', 'test_lifecycle.py', 'test_clean_apply.py') {
+            & $python -I -m unittest discover -s tests -p $suite -v 2>&1 | Tee-Object -Variable testOutput
             $testExit = $LASTEXITCODE
-          }
-          if ($testExit -ne 0) {
-            $message = ($testOutput | ForEach-Object { $_.ToString() }) -join "`n"
-            $traceback = [regex]::Match($message, '(?s)(?:ERROR:|FAIL:|Traceback \(most recent call last\):).*')
-            if ($traceback.Success) { $message = $traceback.Value }
-            $escaped = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-            Write-Output "::error title=Windows setup tests::$escaped"
-            throw "Windows setup tests failed (exit $testExit)"
+            if ($testExit -ne 0) {
+              $message = ($testOutput | ForEach-Object { $_.ToString() }) -join "`n"
+              $traceback = [regex]::Match($message, '(?s)(?:ERROR:|FAIL:|Traceback \(most recent call last\):).*')
+              if ($traceback.Success) { $message = $traceback.Value }
+              $escaped = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Windows setup tests ($suite)::$escaped"
+              throw "Windows setup tests failed in $suite (exit $testExit)"
+            }
           }

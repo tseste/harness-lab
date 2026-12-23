@@ -18,7 +18,7 @@ SETUP_DIRS = {"codex": ".codex/harness-lab", "claude-code": ".claude/harness-lab
 
 
 def edit_host_manifest(root, harness, edit):
-    manifest_path = root / "setups/manifest.json"
+    manifest_path = root / "manifest.json"
     manifest = json.loads(manifest_path.read_bytes())
     entry = manifest["harnesses"][harness]
     host_path = root / entry["manifest"]
@@ -144,21 +144,21 @@ class SetupTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temporary:
             seed = Path(temporary) / "seed"
-            shutil.copytree(source / "setups", seed / "setups", ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(source / "builds", seed / "builds", ignore=shutil.ignore_patterns("__pycache__"))
             for name in (".gitattributes", "README.md"):
                 shutil.copyfile(source / name, seed / name)
             subprocess.run(["git", "init", "--quiet"], cwd=seed, check=True)
-            subprocess.run(["git", "-c", "core.autocrlf=false", "add", "--", ".gitattributes", "README.md", "setups"],
+            subprocess.run(["git", "-c", "core.autocrlf=false", "add", "--", ".gitattributes", "README.md", "builds"],
                            cwd=seed, check=True)
             indexed = subprocess.check_output(
-                ["git", "ls-files", "-z", "--", "setups", "README.md"], cwd=seed,
+                ["git", "ls-files", "-z", "--", "builds", "README.md"], cwd=seed,
             ).decode().split("\0")[:-1]
             checkout = Path(temporary) / "checkout"
             checkout.mkdir()
             subprocess.run(["git", "-c", "core.autocrlf=true", "checkout-index",
                             f"--prefix={checkout.as_posix()}/", "--", *indexed], cwd=seed, check=True)
             self.assertIn(b"\r\n", (checkout / "README.md").read_bytes())
-            assets = [name for name in indexed if name.startswith("setups/")]
+            assets = [name for name in indexed if name.startswith("builds/")]
             expected = subprocess.check_output(
                 ["git", "ls-files", "--stage", "--", *assets], cwd=seed,
             ).decode().splitlines()
@@ -175,7 +175,7 @@ class SetupTests(unittest.TestCase):
                 instructions = project / ("CLAUDE.md" if harness == "claude-code" else "AGENTS.md")
                 original = b"Existing local guidance\r\nSecond line\r\n"
                 instructions.write_bytes(original)
-                manifest = checkout / "setups/manifest.json"
+                manifest = checkout / "builds/staff-engineer/manifest.json"
                 first = apply_setup(project, harness, manifest_path=manifest)
                 self.assertTrue(instructions.read_bytes().startswith(original))
                 before = instructions.read_bytes()
@@ -223,14 +223,14 @@ class SetupTests(unittest.TestCase):
 
     def revised_setup(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        shutil.copytree(published_root() / "setups", root / "setups")
-        source = root / "setups/JUDGMENT.md"
+        shutil.copytree(published_root(), root, dirs_exist_ok=True)
+        source = root / "JUDGMENT.md"
         revised = source.read_bytes() + b"\nPublished revision.\n"
         source.write_bytes(revised)
         def update_guide(manifest, host):
             digest = hashlib.sha256(revised).hexdigest()
             for entry in [*manifest["guide_files"], *host["files"]]:
-                if entry["source"] == "setups/JUDGMENT.md":
+                if entry["source"] == "JUDGMENT.md":
                     entry["sha256"] = digest
             manifest["release"] = "v9.9.9"
 
@@ -268,7 +268,7 @@ class SetupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as unowned:
             existing = Path(unowned) / ".codex/harness-lab/JUDGMENT.md"
             existing.parent.mkdir(parents=True)
-            existing.write_bytes((published_root() / "setups/JUDGMENT.md").read_bytes())
+            existing.write_bytes((published_root() / "JUDGMENT.md").read_bytes())
             initial = existing.read_bytes()
             preexisting = apply_setup(Path(unowned), "codex")
             self.assertNotIn(".codex/harness-lab/JUDGMENT.md", preexisting["owned_files"])

@@ -11,11 +11,10 @@ from unittest.mock import patch
 from harness_lab.evaluation import (copy_input, execute_arm, fingerprint, inventory, load_baseline,
                                     materialize_trial, render_report, task_source, write_json)
 from harness_lab.execution import sandbox_command
-from harness_lab.setup import apply_setup
 
 
 class EvaluationTests(unittest.TestCase):
-    def test_trial_uses_exact_published_setup_and_only_declared_skill(self):
+    def test_clean_endpoint_has_only_task_inputs_and_explicit_candidate(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             home = root / "random-user-home"
@@ -31,9 +30,8 @@ class EvaluationTests(unittest.TestCase):
                 variant, variant_profile, variant_setup = materialize_trial(root / "variant", task, "codex", candidate)
             expected = root / "setup-command"
             copy_input(task["workspace"], expected)
-            expected_setup = apply_setup(expected, "codex")
             self.assertEqual(inventory(expected), inventory(baseline))
-            self.assertEqual(setup, expected_setup)
+            self.assertIsNone(setup)
             self.assertEqual(setup, variant_setup)
             self.assertEqual(inventory(profile), [])
             self.assertEqual(inventory(variant_profile), [])
@@ -112,14 +110,14 @@ class EvaluationTests(unittest.TestCase):
                 path, loaded, saved_rows = load_baseline(first, task, settings)
                 self.assertEqual(rows, saved_rows)
                 second_meta, _ = execute_arm(root / "second-arm", task, settings, skills[1], Path("unused"), {},
-                                             inherited_setup=path / "setup", published_setup=loaded["published_setup"])
+                                             inherited_setup=path / "setup", published_setup=loaded.get("published_setup"))
             self.assertEqual(observed, [["accepted"], ["accepted", "next"]])
             self.assertEqual(guidance[0], guidance[1])
-            self.assertIn(".codex/harness-lab/JUDGMENT.md", guidance[0] or "")
+            self.assertEqual(guidance, [None, None])
             first_files = {entry["path"]: entry for entry in meta["setup"]["files"]}
             second_files = {entry["path"]: entry for entry in second_meta["setup"]["files"]}
             self.assertTrue(all(second_files[path] == entry for path, entry in first_files.items()))
-            self.assertEqual(second_meta["published_setup"], meta["published_setup"])
+            self.assertIsNone(second_meta.get("published_setup"))
             (first / "setup/.agents/skills/accepted/SKILL.md").write_text("tampered")
             with self.assertRaisesRegex(ValueError, "hashes"):
                 load_baseline(first, task, settings)

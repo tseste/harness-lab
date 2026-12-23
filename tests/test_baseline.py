@@ -83,6 +83,9 @@ class EndpointTests(unittest.TestCase):
     def test_release_baseline_then_skill(self):
         run = self.evaluate("single")
         self.assertEqual(self.observed, [False])
+        self.assertEqual(list((run / "baseline/setup").iterdir()), [])
+        self.assertNotIn("Published setup", (run / "report.md").read_text())
+        self.assertIsNone(json.loads((run / "report.json").read_text()).get("published_setup"))
         self.assertFalse((run / "candidate").exists())
         self.assertFalse((run / "inputs/skill").exists())
         report = json.loads((run / "report.json").read_text())

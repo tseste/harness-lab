@@ -29,6 +29,7 @@ assert not (Path.home() / "previous-home").exists()
 assert not os.getenv("HARNESS_TEST_SECRET")
 assert (profile / "skills/ambient/SKILL.md").is_file() == EVERYDAY
 assert any((p / "AGENTS.md").exists() for p in cwd.parents) == EVERYDAY
+assert any((p / ".codex/harness-lab/JUDGMENT.md").is_file() for p in cwd.parents) == EVERYDAY
 if sys.argv[1] == "debug":
     print("[]")
 elif sys.argv[1] == "app-server":
@@ -130,6 +131,8 @@ class IsolationTests(unittest.TestCase):
                 (project / ".codex").mkdir()
                 (project / ".codex/config.toml").write_text(
                     'model_provider="fixture"\n[model_providers.fixture]\nenv_key="HARNESS_TEST_SECRET"\n')
+                from harness_lab.setup import apply_setup
+                apply_setup(project, "codex")
                 home = root / "home"
                 ambient = home / ".codex/skills/ambient"
                 ambient.mkdir(parents=True)
@@ -139,7 +142,8 @@ class IsolationTests(unittest.TestCase):
                 for path in hidden:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text("hidden")
-                hidden += [task_source("release-verification")["verifier"],
+                hidden += [project / ".codex/harness-lab/setup.json",
+                           task_source("release-verification")["verifier"],
                            task_source("serving")["source"] / "oracle",
                            task_source("serving")["local_checks"]]
                 cli = root / "codex"

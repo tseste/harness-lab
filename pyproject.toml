@@ -27,7 +27,7 @@ include = [
   "/uv.lock",
   "/README.md",
   "/src/harness_lab",
-  "/setups",
+  "/builds/staff-engineer",
   "/benchmarks/index",
   "/scripts/validate.py",
   "/tests",
@@ -37,23 +37,12 @@ include = [
 dev-mode-dirs = ["src"]
 only-include = [
   "src/harness_lab",
-  "setups/manifest.json",
-  "setups/roles.json",
-  "setups/codex.json",
-  "setups/claude-code.json",
-  "setups/opencode.json",
-  "setups/hermes.json",
-  "setups/JUDGMENT.md",
-  "setups/ROUTING.md",
-  "setups/production-ml-working-agreement.md",
-  "setups/codex",
-  "setups/claude-code",
-  "setups/opencode",
-  "setups/hermes",
+  "builds/staff-engineer",
   "benchmarks/index",
 ]
+exclude = ["/builds/staff-engineer/build.py", "/builds/staff-engineer/README.md"]
 
 [tool.hatch.build.targets.wheel.sources]
 src = ""
-setups = "harness_lab/data/published/setups"
+builds = "harness_lab/data/builds"
 benchmarks = "harness_lab/data/benchmarks"

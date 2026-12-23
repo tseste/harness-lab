@@ -184,38 +184,38 @@ def freeze_task(task, destination: Path, *, preserve_source=False):
 def materialize_trial(trial: Path, task, harness: str, skill: Path | None,
                       inherited_setup: Path | None = None, published_setup=None, *,
                       skill_inputs=None, setup_inputs=None):
-    """The setup call is shared with `harness-lab setup`, including release pins."""
-    from .setup import _safe_destination, apply_setup
+    """Copy the task, an explicitly saved overlay, and the supplied skill."""
+    from .setup import _safe_destination
+
     trial.mkdir(parents=True)
     workspace, profile = trial / "workspace", trial / "profile"
     copy_input(task["workspace"], workspace, expected=task["inputs"]["workspace"])
     profile.mkdir()
-    if inherited_setup:
-        # A saved measured setup can include previously accepted candidate skills.
-        # Restore its frozen bytes instead of applying today's published release.
+    published = None
+    if inherited_setup is not None:
         overlay = inventory(inherited_setup)
         if setup_inputs is not None and overlay != setup_inputs:
             raise ValueError("Inherited setup changed after it was selected")
         for entry in overlay:
-            target = workspace / entry["path"]
+            target = _safe_destination(workspace, entry["path"])
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(inherited_setup / entry["path"], target)
         published = published_setup
-    else:
-        published = apply_setup(workspace, harness)
     if skill:
-        relative = Path(published["skill_directory"]) / skill.name / "SKILL.md"
+        relative = Path(PROJECT_LAYOUT[harness][2]) / skill.name / "SKILL.md"
         target = _safe_destination(workspace, relative.as_posix()).parent
         if target.exists():
-            raise ValueError(f"Candidate replaces a published skill: {skill.name}")
+            raise ValueError(f"Candidate skill directory already exists: {skill.name}")
         copy_input(skill, target, expected=skill_inputs)
     declared = inventory(workspace)
-    if inherited_setup:
+    if inherited_setup is not None:
         by_path = {entry["path"]: entry for entry in declared}
         if any(by_path.get(entry["path"]) != entry for entry in overlay):
             raise ValueError("Inherited setup changed while copying")
-    write_json(trial / "inputs.json", {"published_setup": published, "workspace": declared,
-                                       "profile": inventory(profile)})
+    inputs = {"workspace": declared, "profile": inventory(profile)}
+    if published is not None:
+        inputs["published_setup"] = published
+    write_json(trial / "inputs.json", inputs)
     return workspace, profile, published
 
 
@@ -410,7 +410,7 @@ def endpoint_skill_exposure(row, metadata, selection, *, candidate=False):
     elif not matches:
         result["status"] = "missing"
     elif matches[0]["sha256"] is not None:
-        expected_path = ("./" + (Path(metadata["published_setup"]["skill_directory"])
+        expected_path = ("./" + (Path(PROJECT_LAYOUT[metadata["settings"]["harness"]][2])
                                  / metadata["candidate"]["name"] / "SKILL.md").as_posix() if candidate else None)
         matches_candidate = (matches[0]["path"] == expected_path and matches[0]["sha256"] == expected_digest)
         result["status"] = "available" if not candidate or matches_candidate else "mismatch"
@@ -434,10 +434,6 @@ def prepare_endpoint_arm(arm, task, settings, skill, python, runtime, *, selecti
     original = {entry["path"]: entry for entry in task["inputs"]["workspace"]}
 
     def prepare(trial, inherited_setup, published_setup, setup_inputs):
-        if inherited_setup is None and skill is None and "setup" in metadata:
-            inherited_setup = arm / "setup"
-            published_setup = metadata["published_setup"]
-            setup_inputs = metadata["setup"]["files"]
         if inherited_setup is not None and setup_inputs is None:
             raise ValueError("The baseline setup is unavailable")
         workspace, profile, setup = materialize_trial(trial, task, settings["harness"], skill,
@@ -461,21 +457,24 @@ def prepare_endpoint_arm(arm, task, settings, skill, python, runtime, *, selecti
             metadata["setup"] = {"files": overlay, "sha256": fingerprint(overlay)}
             metadata["declared_skills"] = [entry for entry in declared
                                            if "/skills/" in entry["path"] and entry["path"].endswith("/SKILL.md")]
-        elif metadata["setup"]["files"] != overlay or metadata["published_setup"] != setup:
+        elif metadata["setup"]["files"] != overlay or metadata.get("published_setup") != setup:
             raise ValueError("Setup changed between trials. Frozen measured arms require identical inputs")
-        metadata["published_setup"] = setup
+        if setup is not None:
+            metadata["published_setup"] = setup
         write_json(arm / "run.json", metadata)
         codex_config = PROJECT_LAYOUT["codex"][1]
         developer_instructions = None
         if settings["harness"] == "codex" and setup and setup.get("instructions") == codex_config:
-            # The isolated CLI does not load project config for an untrusted workspace.
+            # Reproduce the guidance used by the explicitly selected saved arm.
             config = _safe_destination(workspace, codex_config)
             with config.open("rb") as stream:
                 developer_instructions = tomllib.load(stream).get("developer_instructions")
             if not isinstance(developer_instructions, str):
                 raise ValueError(f"Published Codex developer instructions are missing from {codex_config}.")
-        setup_sha256 = fingerprint({"workspace": declared, "profile": profile_inputs,
-                                    "published_setup": setup, "harness": settings["harness"]})
+        setup_identity = {"workspace": declared, "profile": profile_inputs, "harness": settings["harness"]}
+        if setup is not None:
+            setup_identity["published_setup"] = setup
+        setup_sha256 = fingerprint(setup_identity)
         return workspace, profile, developer_instructions, setup_sha256
 
     def attempt(repeat, *, inherited_setup=None, published_setup=None, setup_inputs=None, sequence=None):
@@ -552,18 +551,16 @@ def execute_comparison(run, task, settings, skill, skill_inputs, python, runtime
         baseline_meta, baseline_rows, baseline_attempt = prepare_endpoint_arm(
             base, task, settings, None, python, runtime, selection=selection)
 
-    def attempt_candidate(repeat, sequence):
-        candidate_attempt(repeat, inherited_setup=base / "setup", published_setup=baseline_meta.get("published_setup"),
-                          setup_inputs=baseline_meta.get("setup", {}).get("files"), sequence=sequence)
-
     for repeat in range(settings["repeats"]):
         if saved:
-            attempt_candidate(repeat, repeat + 1)
+            candidate_attempt(repeat, inherited_setup=base / "setup",
+                              published_setup=baseline_meta.get("published_setup"),
+                              setup_inputs=baseline_meta["setup"]["files"], sequence=repeat + 1)
         elif repeat % 2 == 0:
             baseline_attempt(repeat, sequence=2 * repeat + 1)
-            attempt_candidate(repeat, 2 * repeat + 2)
+            candidate_attempt(repeat, sequence=2 * repeat + 2)
         else:
-            attempt_candidate(repeat, 2 * repeat + 1)
+            candidate_attempt(repeat, sequence=2 * repeat + 1)
             baseline_attempt(repeat, sequence=2 * repeat + 2)
     render_report(run, base, baseline_meta, baseline_rows, candidate_meta, candidate_rows)
     return baseline_rows + candidate_rows
@@ -737,7 +734,6 @@ def render_baseline(run: Path, metadata, rows):
     summary = summarize(attempts)
     settings = metadata["settings"]
     task_fingerprint = fingerprint(metadata["task_inputs"])
-    setup_release = (metadata.get("published_setup") or {}).get("release")
     lines = ["# Harness Lab measured baseline", "",
              render_measurements(measurement, attempts), "",
              "## Results", "",
@@ -751,7 +747,6 @@ def render_baseline(run: Path, metadata, rows):
              f"- Reasoning effort `{settings['reasoning_effort']}` and timeout {settings['timeout_seconds']} seconds.",
              f"- Task input fingerprint `{task_fingerprint}`.",
              *index_provenance(metadata.get("task_index"), settings.get("selection")),
-             *([f"- Published setup `{setup_release}`."] if setup_release else []),
              f"- Run directory `{run}` contains `baseline/run.json` and `baseline/results.json`.", "",
              f"## Attempt evidence ({len(rows)})", "",
              "| Attempt | Execution status | Isolation | Evidence relative to run directory |",
@@ -770,8 +765,6 @@ def render_baseline(run: Path, metadata, rows):
               "task_input_fingerprint": task_fingerprint,
               "manifest": "baseline/run.json", "results": "baseline/results.json",
               "baseline": summary, "measurement": measurement, "attempts": attempts}
-    if setup_release:
-        report["published_setup"] = setup_release
     if metadata.get("task_index"):
         report["task_index"] = metadata["task_index"]
     write_json(run / "report.json", report)
@@ -795,7 +788,8 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
     task_perspectives = {after_meta["task"]: (after_meta.get("task_index") or {}).get("perspectives", ())}
     measurement = build_report(attempts, comparable=comparable, task_perspectives=task_perspectives)
     candidate_name = (after_meta.get("candidate") or {}).get("name", "candidate")
-    baseline_name = (before_meta.get("candidate") or {}).get("name", "published setup")
+    default_baseline = "clean baseline" if baseline_path == run / "baseline" else "saved baseline"
+    baseline_name = (before_meta.get("candidate") or {}).get("name", default_baseline)
     setup_release = (after_meta.get("published_setup") or {}).get("release")
     lines = ["# Harness Lab measured comparison", "", render_measurements(measurement, attempts), "",
              "## Results", "", decision, "",

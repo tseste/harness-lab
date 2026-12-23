@@ -2,5 +2,5 @@
 benchmarks/** -text
 research/**/results.json -text
 
-# Setup manifests hash these canonical source bytes on every platform.
-setups/** -text
+# Build manifests hash these canonical source bytes on every platform.
+builds/** -text

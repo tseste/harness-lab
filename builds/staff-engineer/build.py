@@ -155,15 +155,15 @@ def generate():
     manifest_path = ROOT / "manifest.json"
     manifest = json.loads(manifest_path.read_bytes())
     for asset in manifest["guide_files"]:
-        asset["sha256"] = hashlib.sha256((ROOT.parent / asset["source"]).read_bytes()).hexdigest()
+        asset["sha256"] = hashlib.sha256((ROOT / asset["source"]).read_bytes()).hexdigest()
     for host, item in manifest["harnesses"].items():
-        host_path = ROOT.parent / item["manifest"]
+        host_path = ROOT / item["manifest"]
         definition = json.loads(host_path.read_bytes())
         definition["instructions"] = INSTRUCTIONS[host]
         setup_directory = f"{TARGETS[host].split('/')[0]}/harness-lab"
         definition["setup_directory"] = setup_directory
         definition["files"] = [{
-            "source": path.relative_to(ROOT.parent).as_posix(),
+            "source": path.relative_to(ROOT).as_posix(),
             "target": f"{TARGETS[host]}/{path.relative_to(ROOT / host).as_posix()}",
             "sha256": hashlib.sha256(content).hexdigest(),
         } for path, content in sorted(desired.items()) if path.is_relative_to(ROOT / host)]
@@ -182,7 +182,7 @@ def main():
     for path, content in generate().items():
         if args.check:
             if not path.is_file() or path.read_bytes() != content:
-                raise SystemExit(f"Stale or missing {path.relative_to(ROOT.parent)}; run python setups/build.py")
+                raise SystemExit(f"Stale or missing {path.relative_to(ROOT)} in {ROOT}; run {__file__} to regenerate.")
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)

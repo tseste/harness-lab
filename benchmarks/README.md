@@ -1,6 +1,8 @@
 # Benchmarks
 
-Use a benchmark to measure your agent setup or gather evidence about a proposed change. For comparisons, run the same problems on the same harness and model with both setups. Check correctness first, then compare time and token use across comparable attempts.
+Use a benchmark to measure your harness configuration or gather evidence about a proposed change. For comparisons, run the same problems on the same harness and model in both arms. Check correctness first, then compare time and token use across comparable attempts.
+
+Run `harness-lab setup codex` to validate the bundled registry, create the cache directory, and check local prerequisites. This optional preparation command leaves the project untouched. Evaluations use the selected profile and the changes you supply.
 
 ## Select tasks
 
@@ -80,7 +82,7 @@ harness-lab eval --harness codex --task release-verification \
   --model YOUR_MODEL_ID --reasoning-effort low --timeout-seconds 300
 ```
 
-`--profile everyday` is the native default. It freezes selected user and project configuration, instructions, and skills for the run. `--profile clean` keeps native authentication and starts without user or project context. Both profiles start each attempt with fresh task files. The runner adds the supplied skill only to candidate attempts and alternates arm order. Use `--agent-version` to require an exact CLI version.
+`--profile everyday` is the native default. It freezes selected user and project configuration, instructions, and skills for the run, including any build already present in that context. `--profile clean` keeps native authentication and starts from the task workspace without an installed build or your user or project context. Both profiles start each attempt with fresh task files. The runner adds the supplied skill only to candidate attempts and alternates arm order. Use `--agent-version` to require an exact CLI version.
 
 Everyday user profile symlinks must resolve to specific inputs within `HOME` or `CODEX_HOME`. The runner rejects hard links and symlinks to credentials, private state, benchmark data, diagnostic evidence, or broad directories. Project context must use regular files and directories without symlinks. Attempts use a restricted `PATH` and environment. The report warns when configured hooks or MCP commands may depend on host files or tools that the attempt cannot access. Use `--profile clean` to omit the everyday inputs.
 
@@ -100,7 +102,7 @@ For Claude Code, OpenCode, and Hermes, use the [manual subscription walkthrough]
 
 Set `HARNESS_LAB_INFERENCE_URL` to measure a single problem through this backend. It uses the Codex CLI on Linux, bubblewrap, and a Responses-compatible endpoint.
 
-The endpoint runner supports only `--profile clean`, its default. Run without a change to measure the pinned setup that `harness-lab setup codex` installs. From a checkout, prefix CLI commands with `uv run --extra eval`.
+The endpoint runner uses `--profile clean`. A fresh baseline starts from the task workspace and an empty profile without an installed build. From a checkout, prefix CLI commands with `uv run --locked --extra eval`.
 
 ```bash
 export HARNESS_LAB_INFERENCE_URL=https://api.openai.com/v1
@@ -118,7 +120,7 @@ harness-lab eval --harness codex --task serving --skill ./candidate \
 
 The candidate directory needs a `SKILL.md` with normal Codex skill metadata. A loopback HTTP endpoint works for a local model. Use `--model-fingerprint` to record a `sha256:...` digest or immutable provider revision.
 
-Each trial starts with the same frozen task files and an empty profile. Trials run with the primary Codex agent and delegation disabled. The verifier and reference answer stay outside the solving sandbox, and credentials stay in the host inference relay.
+Each trial starts with the same frozen task files and an empty profile. Candidate trials include the supplied skill. Trials run with the primary Codex agent and delegation disabled. The verifier and reference answer stay outside the solving sandbox, and credentials stay in the host inference relay.
 
 The serving grader calls the submitted API in a separate sandbox that keeps the tests and results outside the submission’s reach.
 
@@ -133,7 +135,7 @@ A submission that fails to import fails its declared checks. API exceptions fail
 - **Coverage and spend.** The summary shows median, range, and measured attempts out of assigned attempts. A dash means unavailable. Paired differences for a metric require observations for both arms on every comparable pair in the group. Spend uses reported USD amounts only, and the report gives cost per verified completion only when every assigned attempt has reported spend and at least one passed.
 - **Trace evidence.** The attempt records retain structured trace counts, digests, and references. Keep the raw endpoint run directory private because workspaces and logs can contain task content. Review instruction replacement diffs before sharing a native report.
 
-## Extend a measured setup
+## Reuse a measured endpoint baseline
 
 The isolated endpoint runner can reuse compatible results with `--baseline`. Supply the new skill with `--change skill` or `--skill` and pass the saved run's `baseline/` directory to reuse a baseline measurement.
 
@@ -143,7 +145,7 @@ harness-lab eval --harness codex --task serving --skill ./next-candidate \
   --repeats 3 --model YOUR_EXACT_MODEL_ID
 ```
 
-Pass the `candidate/` directory or the comparison directory itself to build on a previous candidate. The next candidate preserves the saved release and skills, then adds the new skill. Reuse requires matching task inputs, harness version, model and backend identity, execution driver, and grader. `--agent-version` pins the expected Codex version. `--grader-python` selects an interpreter with `pytest==9.1.0`.
+Pass the `candidate/` directory or the comparison directory itself to use the previous candidate as the baseline. The new comparison keeps that arm's recorded context and adds the supplied skill only to the new candidate. Reuse requires matching task inputs, harness version, model and backend identity, execution driver, and grader. `--agent-version` pins the expected Codex version. `--grader-python` selects an interpreter with `pytest==9.1.0`.
 
 ## Add your own task
 
@@ -192,4 +194,4 @@ The parser and preflight select the Codex backend, and the native runner handles
 3. Return completion, timeout, or execution failure, along with wall time, token use, and configuration observations when exposed. Let the shared grader decide correctness from the workspace.
 4. Verify that the declared change is applied only to the candidate arm and that configuration observations, failures, and timeouts reach the report. Start with a controlled test, then run a native sign-in trial. [Tests](../tests/)
 
-Setup definitions already exist for Codex, Claude Code, OpenCode, and Hermes. To change the files `harness-lab setup` installs, edit the relevant manifest and regenerate the pins. [Setup guide](../setups/README.md)
+To change the optional staff engineer build installed by `harness-lab apply`, edit the role definitions or guidance and regenerate the manifests. [Build guide](../builds/staff-engineer/README.md#change-the-build)

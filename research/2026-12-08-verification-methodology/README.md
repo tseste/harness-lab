@@ -44,13 +44,15 @@ The server used two CPU threads on a Xeon Platinum 8573C, a 12,288-token context
 
 Before this study I started the upstream Oracle serving task. Its first baseline trial reached the separate 240-second limit, and its saved workspace scored 0/3 new-behavior checks and 4/4 preservation checks. I ended that exploratory run and chose the smaller evidence-verification task for the six-trial comparison. The Oracle verifier also scored the pinned reference 3/3 and 4/4. [Oracle task and revision](https://github.com/tseste/harness-lab/tree/0ccc35a8c51c69fa8af6da2ffeba8662c421b004/benchmarks/serving)
 
-## Reproduce the comparison
+## Rerun the comparison
 
-With the pinned candidate bundle in `./verification-methodology` and the local Responses endpoint running with the settings above, run the CLI from the repository root. Harness Lab fetches and verifies the registered task inputs on first use. It stores both arm manifests, traces, verifiers and the Markdown and JSON reports in the run directory it prints. [Benchmark instructions](../../benchmarks/README.md)
+The command below runs a new comparison on the same pinned task and candidate with the current endpoint runner's clean baseline. The results above were measured with the Harness Lab `v0.1.0` project guidance in both arms. The current runner starts from the benchmark workspace without that guidance.
+
+With the pinned candidate bundle in `./verification-methodology` and the local Responses endpoint running with the settings above, run the CLI from the repository root. Harness Lab fetches and verifies the registered task inputs on first use. It stores both arm manifests, traces, verifiers, and the Markdown and JSON reports in the run directory it prints. [Benchmark instructions](../../benchmarks/README.md)
 
 ```bash
 export HARNESS_LAB_INFERENCE_URL=http://127.0.0.1:49189/v1
-harness-lab eval --harness codex --task release-verification \
+harness-lab eval --harness codex --profile clean --task release-verification \
   --change skill ./verification-methodology --repeats 3 \
   --model Qwen3-0.6B-Q4_K_M \
   --model-fingerprint sha256:ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a \

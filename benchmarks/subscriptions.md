@@ -4,7 +4,7 @@ Use the harness's native subscription login for a manual comparison. Compare eac
 
 ## Prepare on the grading machine
 
-Start in a Harness Lab checkout. Set `skill` to a directory containing `SKILL.md` and its support files, without symlinks. Choose one harness and prepare three attempts per arm:
+Start in a Harness Lab checkout. Set `skill` to a directory containing `SKILL.md` and its support files, without symlinks. Choose one harness and prepare three attempts per arm. The script starts from the task workspace and adds the skill only to candidate copies.
 
 ```sh
 set -eu
@@ -38,7 +38,6 @@ for repeat in 1 2 3; do
     mkdir -p "$work"
     cp -R "$study/control/task/workspace/." "$work/"
     git -c init.templateDir= init -q "$work"
-    uv run --project "$repo" --locked harness-lab setup "$harness" --project "$work"
     if [ "$arm" = candidate ]; then
       mkdir -p "$work/$skill_dir"
       test ! -e "$work/$skill_dir/$skill_name"
@@ -49,7 +48,7 @@ done
 printf 'Study directory: %s\n' "$study"
 ```
 
-Keep this checkout and study directory on the grading machine. Both arms use the same setup release and manifest hashes recorded in `.harness-lab/setup.json`. Freeze these prepared copies before running any sessions.
+Keep this checkout and study directory on the grading machine. If your experiment calls for a build in the baseline, explicitly apply the same pinned build to every prepared workspace and retain the receipts with your study records. Freeze the prepared copies before running any sessions. [Apply a build](../builds/staff-engineer/README.md#apply-the-build)
 
 ## Run each attempt in a disposable worker
 
@@ -64,7 +63,7 @@ From `$HOME/trial`, use the official login flow with your subscription account. 
 | [OpenCode](https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/content/providers.mdx) | Start `opencode --standalone`. Run `/connect`, then **OpenAI → Sign in with ChatGPT**, or connect **OpenCode Go**. Choose the model with `/models`. | `opencode --standalone` |
 | [Hermes](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/integrations/providers.md) | Run `hermes model` and select **ChatGPT or Codex Subscription**. Choose the same model in both arms. | `hermes` |
 
-For Hermes, trust the prepared Git checkout in that worker before starting the session:
+For Hermes, trust the prepared Git checkout in that worker before starting the session.
 
 ```sh
 cd "$HOME/trial"
@@ -73,7 +72,7 @@ hermes skills trust "$PWD"
 
 Start a new conversation and paste the complete `$HOME/prompt.md` unchanged. Keep model, reasoning, tools, approvals, and time limit fixed across arms. Record their exact labels and the CLI version. Submit no additional hints. Alternate baseline and candidate attempts to reduce ordering effects.
 
-For example, after authentication and configuration, time an interactive Codex attempt like this. Substitute the corresponding session command above for another harness:
+For example, after authentication and configuration, time an interactive Codex attempt with the following commands. Substitute the corresponding session command above for another harness.
 
 ```sh
 cd "$HOME/trial"
@@ -91,7 +90,7 @@ Manual sessions use the worker's native tool permissions and network settings.
 
 ## Grade after the sessions end
 
-On the grading machine, retain the `repo` and `study` variables from preparation. Run both frozen test groups with each returned workspace as the current directory:
+On the grading machine, retain the `repo` and `study` variables from preparation. Run both frozen test groups with each returned workspace as the current directory.
 
 ```sh
 task="$study/control/task"

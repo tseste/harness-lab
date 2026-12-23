@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    subprocess.run([sys.executable, str(ROOT / "setups/build.py"), "--check"], check=True)
+    subprocess.run([sys.executable, str(ROOT / "builds/staff-engineer/build.py"), "--check"], check=True)
     documents = subprocess.run(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.md"],
         cwd=ROOT, check=True, capture_output=True, text=True,
@@ -27,7 +27,7 @@ def main():
             if not (path.parent / target).exists():
                 raise SystemExit(f"Broken local link in {name}: {target}")
             checked += 1
-    print(f"Verified current setup assets and {checked} local Markdown links.")
+    print(f"Verified current build assets and {checked} local Markdown links.")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class InstallTests(unittest.TestCase):
     def test_release_and_package_versions_agree(self):
-        manifest = json.loads((ROOT / "setups/manifest.json").read_bytes())
+        manifest = json.loads((ROOT / "builds/staff-engineer/manifest.json").read_bytes())
         package = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
         self.assertEqual(__version__, package["version"])
         self.assertEqual("v" + __version__, manifest["release"])

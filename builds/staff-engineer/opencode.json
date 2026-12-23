@@ -6,37 +6,37 @@
   "requires_git_root": false,
   "files": [
     {
-      "source": "setups/opencode/ml-release-reviewer.md",
+      "source": "opencode/ml-release-reviewer.md",
       "target": ".opencode/agents/ml-release-reviewer.md",
       "sha256": "34330aecfe154a6ab43a44ead6443b59ef583fd9d21cd217c816319d7bf98a6f"
     },
     {
-      "source": "setups/opencode/production-investigator.md",
+      "source": "opencode/production-investigator.md",
       "target": ".opencode/agents/production-investigator.md",
       "sha256": "39f9c525505db5f238ddc509fb95ff8542356886be61b23afe1c02d467760dae"
     },
     {
-      "source": "setups/opencode/staff-code-reviewer.md",
+      "source": "opencode/staff-code-reviewer.md",
       "target": ".opencode/agents/staff-code-reviewer.md",
       "sha256": "72666396bfbfe98897b62d3279a348412d8e1b27e3324b78fe673b5e84a27037"
     },
     {
-      "source": "setups/opencode/staff-security-reviewer.md",
+      "source": "opencode/staff-security-reviewer.md",
       "target": ".opencode/agents/staff-security-reviewer.md",
       "sha256": "1f6736f5f0b6955a6cac65a0781f9fcc8b31b5f235a5fc06e3834fc875a95fb7"
     },
     {
-      "source": "setups/JUDGMENT.md",
+      "source": "JUDGMENT.md",
       "sha256": "586ebddf927f9ce464baa9ba927feac03e2f8095b33028c553f25651a8b21e7d",
       "target": ".opencode/harness-lab/JUDGMENT.md"
     },
     {
-      "source": "setups/ROUTING.md",
+      "source": "ROUTING.md",
       "sha256": "3ce32aa387f7659ac50c733fd16af411c0dca7a920185e924320984de22396aa",
       "target": ".opencode/harness-lab/ROUTING.md"
     },
     {
-      "source": "setups/production-ml-working-agreement.md",
+      "source": "production-ml-working-agreement.md",
       "sha256": "8ed469b3649e3393c004da4b6534ff68c95a5155f25f10a740ecd76c0f695af2",
       "target": ".opencode/harness-lab/production-ml-working-agreement.md"
     }
