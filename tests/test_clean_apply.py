@@ -119,6 +119,37 @@ class CleanApplicationTests(unittest.TestCase):
         saved, = self.state.rglob("on-start")
         self.assertEqual(saved.stat().st_mode & 0o777, 0o700)
 
+    def test_backup_handles_different_path_and_handle_metadata(self):
+        from types import SimpleNamespace
+        from harness_lab.clean_apply import _backup_file
+
+        source = self.seed(".codex/config.toml", "manual")
+        target = self.root / "backup"
+        observed = source.lstat()
+        fields = ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+        handle = SimpleNamespace(**{key: getattr(observed, key) for key in fields})
+        handle.st_ctime_ns += 100
+        with patch("harness_lab.clean_apply.os.fstat", return_value=handle):
+            _backup_file(source, target, observed)
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+        handle.st_ino += 1
+        with patch("harness_lab.clean_apply.os.fstat", return_value=handle):
+            with self.assertRaises(ValueError):
+                _backup_file(source, self.root / "replaced", observed)
+
+    def test_changes_during_backup_abort_the_reset(self):
+        from harness_lab.clean_apply import _backup_file
+
+        path = self.seed(".codex/config.toml", "old")
+
+        def mutate(source, destination):
+            destination.write(source.read())
+            path.write_text("changed during backup")
+
+        with patch("harness_lab.clean_apply.shutil.copyfileobj", side_effect=mutate):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                _backup_file(path, self.root / "backup", path.lstat())
+
     def test_failed_backup_restores_every_selected_file(self):
         self.seed(".codex/config.toml", "old")
         self.seed(".codex/agents/mine.toml", "manual")

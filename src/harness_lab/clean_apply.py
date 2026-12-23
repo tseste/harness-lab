@@ -43,6 +43,11 @@ def _checked_directory(path: Path) -> Path:
     return path
 
 
+def _unlinked_regular_file(info: os.stat_result) -> bool:
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
+
+
 def _backup_entries(path: Path):
     if _linked_path(path):
         raise ValueError(f"Refusing a linked setup path: {path}")
@@ -51,7 +56,7 @@ def _backup_entries(path: Path):
         yield path, info
         for child in sorted(path.iterdir()):
             yield from _backup_entries(child)
-    elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+    elif _unlinked_regular_file(info):
         yield path, info
     else:
         raise ValueError(f"Expected a regular, unlinked setup file: {path}")
@@ -70,9 +75,10 @@ def _reset_paths(project: Path, harness: str, shared: bool) -> list[Path]:
     return [path for path in paths if path.exists()]
 
 
-def _file_identity(info: os.stat_result) -> tuple:
+def _file_metadata(info: os.stat_result) -> tuple:
     return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
-            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            getattr(info, "st_file_attributes", 0))
 
 
 def _backup_file(path: Path, destination: Path, observed: os.stat_result) -> None:
@@ -80,8 +86,13 @@ def _backup_file(path: Path, destination: Path, observed: os.stat_result) -> Non
     binary = getattr(os, "O_BINARY", 0)
     flags = os.O_RDONLY | binary | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags), "rb") as source:
-        identity = _file_identity(observed)
-        if _file_identity(os.fstat(source.fileno())) != identity:
+        opened = os.fstat(source.fileno())
+        path_metadata = _file_metadata(observed)
+        opened_metadata = _file_metadata(opened)
+        # Windows can report different modes and timestamps for a path and its handle.
+        if (not _unlinked_regular_file(observed) or not _unlinked_regular_file(opened)
+                or not opened.st_ino or not os.path.samestat(observed, opened)
+                or _file_metadata(path.lstat()) != path_metadata):
             raise ValueError(f"Setup changed during the operation: {path}")
         mode = 0o600 | (observed.st_mode & stat.S_IXUSR)
         descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY | binary, mode)
@@ -89,7 +100,8 @@ def _backup_file(path: Path, destination: Path, observed: os.stat_result) -> Non
             shutil.copyfileobj(source, target)
             if os.name == "posix":
                 os.fchmod(target.fileno(), mode)
-        if _file_identity(os.fstat(source.fileno())) != identity:
+        if (_file_metadata(path.lstat()) != path_metadata
+                or _file_metadata(os.fstat(source.fileno())) != opened_metadata):
             raise ValueError(f"Setup changed during the operation: {path}")
 
 
