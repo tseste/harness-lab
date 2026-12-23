@@ -46,12 +46,12 @@ Before this study I started the upstream Oracle serving task. Its first baseline
 
 ## Reproduce the comparison
 
-With this fixture in the checkout, the pinned candidate bundle in `./verification-methodology`, and the local Responses endpoint running with the settings above, run the CLI from the repository root. It stores both arm manifests, traces, verifiers and the Markdown and JSON reports in the run directory it prints. [Benchmark instructions](../../benchmarks/README.md)
+With the pinned candidate bundle in `./verification-methodology` and the local Responses endpoint running with the settings above, run the CLI from the repository root. Harness Lab fetches and verifies the registered task inputs on first use. It stores both arm manifests, traces, verifiers and the Markdown and JSON reports in the run directory it prints. [Benchmark instructions](../../benchmarks/README.md)
 
 ```bash
 export HARNESS_LAB_INFERENCE_URL=http://127.0.0.1:49189/v1
-harness-lab eval --harness codex --task benchmarks/release-verification \
-  --skill ./verification-methodology --repeats 3 \
+harness-lab eval --harness codex --task release-verification \
+  --change skill ./verification-methodology --repeats 3 \
   --model Qwen3-0.6B-Q4_K_M \
   --model-fingerprint sha256:ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a \
   --agent-version 0.172.0-alpha.2 --reasoning-effort low --timeout-seconds 300
