@@ -30,7 +30,7 @@ Two completed candidate attempts ended by asking for a process session ID. One b
 
 ## Trial design
 
-The agent had to reconcile deployed model metadata against expected metadata, check a prior passing summary, and write a JSON verdict with the exact mismatched artifact IDs. The two new-behavior checks score the verdict. The three preservation checks verify that the input evidence stays intact. The starter scored 0/2 and 3/3, and a known-correct verdict scored 2/2 and 3/3. [Benchmark fixture](../../benchmarks/release-verification)
+The agent had to reconcile deployed model metadata against expected metadata, check a prior passing summary, and write a JSON verdict with the exact mismatched artifact IDs. The two new-behavior checks score the verdict. The three preservation checks verify that the input evidence stays intact. The starter scored 0/2 and 3/3, and a known-correct verdict scored 2/2 and 3/3. [Benchmark fixture](https://github.com/tseste/harness-lab/tree/0ccc35a8c51c69fa8af6da2ffeba8662c421b004/benchmarks/release-verification)
 
 Each arm used Codex CLI `0.172.0-alpha.2` with the pinned Harness Lab `v0.1.0` setup. The only workspace addition in the candidate arm was the seven-file `verification-methodology` bundle at revision `06ca706ecaa80f6afb31ae28eb160d39372b7267`. I selected it because the earlier screening showed it could define checks against independent evidence. [Candidate source](https://github.com/magnus919/agent-skills/tree/06ca706ecaa80f6afb31ae28eb160d39372b7267/verification-methodology) · [Historical screening case](https://github.com/tseste/harness-lab/blob/a5566fe611bda3264a2f2beb324d5f13b88ee060/results/48.md)
 
@@ -42,7 +42,7 @@ Hosted inference was unavailable in the Cloud environment, so the six trials use
 
 The server used two CPU threads on a Xeon Platinum 8573C, a 12,288-token context, seed 42, temperature 0, and a 256-token limit per model response. Codex requested `low` reasoning effort. The local backend ran with reasoning disabled and prompt caching enabled. The baseline ran first and its first request started cold. This order and the shared prefix cache limit comparisons of wall time across arms. Local inference incurred no provider charges. Compute cost was unmeasured.
 
-Before this study I started the upstream Oracle serving task. Its first baseline trial reached the separate 240-second limit, and its saved workspace scored 0/3 new-behavior checks and 4/4 preservation checks. I ended that exploratory run and chose the smaller evidence-verification task for the six-trial comparison. The Oracle verifier also scored the pinned reference 3/3 and 4/4. [Oracle task and revision](../../benchmarks/serving)
+Before this study I started the upstream Oracle serving task. Its first baseline trial reached the separate 240-second limit, and its saved workspace scored 0/3 new-behavior checks and 4/4 preservation checks. I ended that exploratory run and chose the smaller evidence-verification task for the six-trial comparison. The Oracle verifier also scored the pinned reference 3/3 and 4/4. [Oracle task and revision](https://github.com/tseste/harness-lab/tree/0ccc35a8c51c69fa8af6da2ffeba8662c421b004/benchmarks/serving)
 
 ## Reproduce the comparison
 

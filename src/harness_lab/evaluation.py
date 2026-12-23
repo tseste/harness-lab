@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 from statistics import median
 import subprocess
 import sys
@@ -20,6 +21,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 
+from .acquisition import acquire
 from .exposure import comparison_warning, observed_skill_changes, skill_name
 from .grading import GROUP_TIMEOUT_SECONDS, ORACLE_APIS, TRUSTED_OVERHEAD_SECONDS
 from .index import CURATED_TASK, load_registry, select, selection_plan
@@ -53,19 +55,23 @@ def write_json(path: Path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def inventory(directory: Path):
+def inventory(directory: Path, *, pinned=False):
     """Reject links before copying: declared inputs must not escape their tree."""
     files = []
     for path in sorted(directory.rglob("*")):
         relative = path.relative_to(directory)
-        if any(part in IGNORED for part in relative.parts):
+        if not pinned and any(part in IGNORED for part in relative.parts):
             continue
-        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            if pinned and next(path.iterdir(), None) is None:
+                raise ValueError(f"Pinned input contains an empty directory: {path}")
+            continue
+        if not stat.S_ISREG(info.st_mode) or (pinned and info.st_nlink != 1):
             raise ValueError(f"Input contains a link or special file: {path}")
-        if path.is_file():
-            files.append({"path": relative.as_posix(),
-                          "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                          "mode": path.stat().st_mode & 0o777})
+        files.append({"path": relative.as_posix(),
+                      "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                      "mode": info.st_mode & 0o777})
     return files
 
 
@@ -85,9 +91,9 @@ def copy_input(source: Path, destination: Path, *, expected=None):
 
 
 def verify_task_pin(source, entry):
-    if source.is_symlink():
-        raise ValueError(f"Pinned task source is a link: {entry['id']}")
-    digest = fingerprint({file["path"]: file["sha256"] for file in inventory(source)})
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError(f"Pinned task source must be a directory: {entry['id']}")
+    digest = fingerprint({file["path"]: file["sha256"] for file in inventory(source, pinned=True)})
     if digest != entry["sha256"]:
         raise ValueError(f"Pinned task content changed: {entry['id']}")
 
@@ -96,11 +102,9 @@ def task_source(value: str, *, registry=None):
     if registry is None:
         registry = load_registry(DATA / "index")
     entry = registry.get(value)
-    source = DATA / value if entry else Path(value).expanduser().resolve()
+    source = acquire(entry, DATA, verify_task_pin) if entry else Path(value).expanduser().resolve()
     if not source.is_dir():
         raise ValueError(f"Unknown task or missing task directory: {value}")
-    if entry:
-        verify_task_pin(source, entry)
     grading = read_json(source / "grading.json") if (source / "grading.json").is_file() else {"mode": "pytest"}
     modes = ("pytest", "data-only", *ORACLE_APIS)
     if grading == {"mode": "data-only", "groups": ["f2p"]}:
@@ -743,7 +747,10 @@ def main(argv=None):
     parser.add_argument("--task", help="A task ID or local directory, or implement for the curated ML suite")
     parser.add_argument("--benchmark", help="Select a pinned benchmark release by ID")
     parser.add_argument("--perspective", help="Filter by all of the specified comma-separated perspective tags")
-    parser.add_argument("--dry-run", action="store_true", help="Print the resolved selection as JSON without running it")
+    planning = parser.add_mutually_exclusive_group()
+    planning.add_argument("--dry-run", action="store_true", help="Print the selection as JSON from task metadata")
+    planning.add_argument("--fetch-only", action="store_true",
+                          help="Cache the selected pinned tasks and print their paths")
     changes = parser.add_mutually_exclusive_group()
     changes.add_argument("--change", nargs=2, metavar=("TYPE", "PATH"),
                          help="Compare a change of type skill (directory) or instructions (Markdown file) against the baseline")
@@ -765,6 +772,17 @@ def main(argv=None):
     try:
         if args.repeats < 1 or args.timeout_seconds < 1:
             raise ValueError("--repeats and --timeout-seconds must be positive")
+        endpoint = os.environ.get("HARNESS_LAB_INFERENCE_URL")
+        registry = load_registry(DATA / "index")
+        names, excluded, perspectives = select(registry, benchmark=args.benchmark, perspective=args.perspective,
+                                              task=args.task, default_task="serving" if endpoint else "release-verification")
+        if args.fetch_only:
+            for name in names:
+                if name not in registry:
+                    raise ValueError(f"--fetch-only requires a registered task: {name}")
+                print(f"{name}\t{acquire(registry[name], DATA, verify_task_pin)}", flush=True)
+            return 0
+
         change_type, source, skill_inputs = None, None, None
         if args.change:
             change_type, source = args.change
@@ -777,13 +795,13 @@ def main(argv=None):
             if change_type == "skill":
                 if not (source / "SKILL.md").is_file():
                     raise ValueError("A skill change requires a directory containing SKILL.md")
-                skill_inputs = inventory(source)
+                if not args.dry_run:
+                    skill_inputs = inventory(source)
             elif change_type == "instructions":
                 if not source.is_file():
                     raise ValueError("An instructions change requires a replacement Markdown file")
             else:
                 raise ValueError(f"Unknown change type {change_type!r}. Choose skill or instructions.")
-        endpoint = os.environ.get("HARNESS_LAB_INFERENCE_URL")
         if args.baseline and not endpoint:
             raise ValueError("--baseline is available with the isolated endpoint runner")
         profile = args.profile or ("clean" if endpoint else "everyday")
@@ -791,23 +809,27 @@ def main(argv=None):
             raise ValueError("The endpoint runner requires --profile clean")
         if endpoint and change_type == "instructions":
             raise ValueError("Instruction replacement uses the native Codex runner. Unset HARNESS_LAB_INFERENCE_URL.")
-        registry = load_registry(DATA / "index")
-        names, excluded, perspectives = select(registry, benchmark=args.benchmark, perspective=args.perspective,
-                                              task=args.task, default_task="serving" if endpoint else "release-verification")
         curated = args.task == CURATED_TASK
         if endpoint and (len(names) > 1 or curated):
             raise ValueError("The endpoint runner supports a single task. Unset HARNESS_LAB_INFERENCE_URL for suites.")
-        tasks = [task_source(name, registry=registry) for name in names]
+        if not (args.dry_run or args.model):
+            raise ValueError("--model is required to run an evaluation")
+        tasks, entries = [], []
+        for name in names:
+            if args.dry_run and name in registry:
+                entries.append(registry[name])
+            else:
+                task = task_source(name, registry=registry)
+                tasks.append(task)
+                entries.append(task["index"] or {"id": task["name"], "grader": task["grading"]["mode"]})
         arms = [] if args.baseline else ["baseline"]
         if source is not None:
             arms.append("candidate")
-        plan = selection_plan(tasks, benchmark=args.benchmark, perspectives=perspectives, excluded=excluded,
+        plan = selection_plan(entries, benchmark=args.benchmark, perspectives=perspectives, excluded=excluded,
                               repeats=args.repeats, arms=arms)
         if args.dry_run:
             print(json.dumps(plan, indent=2, sort_keys=True))
             return 0
-        if args.model is None:
-            raise ValueError("--model is required to run an evaluation")
         print("Tasks: " + ", ".join(entry["id"] for entry in plan["tasks"]), flush=True)
         print("Excluded: " + (", ".join(excluded) or "none"), flush=True)
         print(f"Repeats per task and arm: {args.repeats}. Families: {plan['families']}. Total attempts: {plan['attempts']}.", flush=True)

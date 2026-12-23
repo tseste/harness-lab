@@ -7,7 +7,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from harness_lab.acquisition import cache_root
 from harness_lab.evaluation import task_source
 
 
@@ -45,6 +47,26 @@ elif sys.argv[1] == "exec":
 
 @unittest.skipUnless(shutil.which("bwrap"), "Requires Linux bubblewrap")
 class IsolationTests(unittest.TestCase):
+    def test_cached_verifiers_cannot_enter_the_everyday_skills_snapshot(self):
+        from harness_lab.native_isolation import NativeContext, file_hash
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            cache = home / ".agents/skills/cache"
+            cache.mkdir(parents=True)
+            (cache / "reference-secret").write_text("oracle")
+            binary = root / "codex"
+            binary.write_text("fixture")
+            settings = {"profile": "everyday", "agent_binary_sha256": file_hash(binary)}
+            assets = root / "assets"
+            assets.mkdir()
+            with patch.dict(os.environ, HOME=str(home), CODEX_HOME=str(home / ".codex"),
+                            HARNESS_LAB_CACHE=str(cache)):
+                with self.assertRaisesRegex(ValueError, "(?i)cache"):
+                    NativeContext(assets, binary, settings)
+            self.assertFalse(list(assets.rglob("reference-secret")))
+
     def test_native_boundaries(self):
         for profile in ("everyday", "clean"):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
@@ -71,7 +93,7 @@ class IsolationTests(unittest.TestCase):
                 cli.write_text(f"#!/usr/bin/python3\nFORBIDDEN={list(map(str, hidden))!r}\n"
                                f"EVERYDAY={profile == 'everyday'}\n" + PROBE)
                 cli.chmod(0o700)
-                env = dict(os.environ, HOME=str(home), CODEX_HOME=str(home / ".codex"),
+                env = dict(os.environ, HARNESS_LAB_CACHE=str(cache_root()), HOME=str(home), CODEX_HOME=str(home / ".codex"),
                            PATH=str(root) + os.pathsep + os.environ["PATH"], HARNESS_TEST_SECRET="hidden")
                 env.pop("HARNESS_LAB_INFERENCE_URL", None)
                 run = subprocess.run([sys.executable, "-I", "-m", "harness_lab", "eval",

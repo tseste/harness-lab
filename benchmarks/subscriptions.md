@@ -14,9 +14,13 @@ skill=/absolute/path/to/candidate
 skill_name=$(basename "$skill")
 test -f "$skill/SKILL.md"
 test -z "$(find "$skill" -type l -print -quit)"
+fetched=$(uv run --project "$repo" --locked harness-lab eval --harness codex \
+  --task release-verification --fetch-only)
+task_dir=$(printf '%s\n' "$fetched" | awk -F '\t' '$1 == "release-verification" { print $2 }')
+test -d "$task_dir/workspace"
 study=$(mktemp -d "${TMPDIR:-/tmp}/harness-lab-manual.XXXXXX")
 mkdir -p "$study/control/skill" "$study/prepared" "$study/returned" "$study/results"
-cp -R "$repo/benchmarks/release-verification" "$study/control/task"
+cp -R "$task_dir" "$study/control/task"
 cp -R "$skill" "$study/control/skill/$skill_name"
 git -C "$repo" rev-parse HEAD > "$study/control/repo-commit.txt"
 

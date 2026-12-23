@@ -1,7 +1,0 @@
-Terminal-Bench 2.0 / constraints-scheduling
-Upstream task author(s): Derek Pham
-Upstream source: https://github.com/harbor-framework/terminal-bench-2/tree/2fd12b88aafdd04a52c298e3940bcb189f9766d6/constraints-scheduling
-Licensed under the Apache License, Version 2.0. See LICENSE.
-
-Adapted from Terminal-Bench 2.0 for paths relative to the Harness Lab workspace.
-Harness Lab runs the original pytest assertions in its data-only verifier. Reward is 1 when every upstream check passes and 0 otherwise. The original Dockerfile and task metadata are retained for provenance.

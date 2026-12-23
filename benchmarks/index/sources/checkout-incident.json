@@ -1,0 +1,35 @@
+{
+  "repository": "https://github.com/tseste/harness-lab",
+  "revision": "0ccc35a8c51c69fa8af6da2ffeba8662c421b004",
+  "upstream_path": "benchmarks/checkout-incident",
+  "files": [
+    {
+      "path": "grading.json",
+      "sha256": "54e9b8c2bd510d0fd1f3ee9304d13c64d09197723e4b931656f310a1789146dd"
+    },
+    {
+      "path": "prompt.md",
+      "sha256": "bfd7121f2d58d352c610ae5a19098aaa3c67206edd730eeba725de0451241ce9"
+    },
+    {
+      "path": "verifier/test_f2p.py",
+      "sha256": "8d859acd1ed5035cc603d86b44a8bd5a6171ef09824778e418c1dce4a259f617"
+    },
+    {
+      "path": "verifier/test_p2p.py",
+      "sha256": "c51b152a861b0c8fe47cff4cb3f44780f4ea746ed49400fb6d31a14aa6642e2e"
+    },
+    {
+      "path": "workspace/changes.json",
+      "sha256": "38fc69189b3f68d51a473f5b706c6f973c3d938d15bf1726f9ff210d4ad05dfa"
+    },
+    {
+      "path": "workspace/runbook.json",
+      "sha256": "3bee37e591e7e6f4be48bcae3492e6ebc30cfcec52b53e843d72c569f99cc63b"
+    },
+    {
+      "path": "workspace/traces.csv",
+      "sha256": "cbb4f268e2403b2e25140e67874a4a631ab29b064d047ab9b3b3f33c62afa928"
+    }
+  ]
+}

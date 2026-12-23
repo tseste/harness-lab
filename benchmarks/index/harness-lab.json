@@ -1,5 +1,6 @@
 {
   "id": "harness-lab",
+  "adapter": "plain",
   "source": "https://github.com/tseste/harness-lab",
   "revision": "0ccc35a8c51c69fa8af6da2ffeba8662c421b004",
   "coverage": "complete",

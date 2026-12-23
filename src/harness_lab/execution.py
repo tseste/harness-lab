@@ -186,10 +186,24 @@ def collect_agent_output(profile: Path, output: Path):
     (output / 'agent-output.md').write_bytes(content)
 
 
+def mask_mounted_directories(directories, mounts: dict[str, Path]) -> list[str]:
+    """Hide host directories at the guest paths where mounts would expose them."""
+    hidden = [directory.resolve() for directory in directories if directory.is_dir()]
+    masks = []
+    for destination, source in mounts.items():
+        root = source.resolve()
+        for directory in hidden:
+            if directory.is_relative_to(root):
+                masks += ['--tmpfs', str(Path(destination) / directory.relative_to(root))]
+    return masks
+
+
 def sandbox_command(*, workspace: Path, profile: Path,
                     readonly_mounts: dict[str, Path] | None = None,
                     writable_mounts: dict[str, Path] | None = None) -> list[str]:
     """Return a fail-closed bubblewrap prefix with no inherited host environment."""
+    from .acquisition import cache_root
+
     if not shutil.which('bwrap'):
         raise ValueError('This backend requires bubblewrap with working user/network namespaces')
     command = [shutil.which('bwrap'), '--unshare-all', '--die-with-parent', '--new-session',
@@ -212,14 +226,13 @@ def sandbox_command(*, workspace: Path, profile: Path,
             if not target.is_absolute() or '..' in target.parts:
                 raise ValueError(f'Invalid sandbox mount target: {destination}')
             command += [flag, str(source.resolve()), destination]
-    # Runtime mounts can expose installed benchmark data and verifier code.
+    # Mounts can expose the benchmark cache, installed task data, and verifier code.
     package = Path(__file__).resolve().parent
-    hidden = (package / 'data' / 'benchmarks', package / 'local_checks', package.parent.parent / 'benchmarks')
-    for destination, source in {'/usr': Path('/usr'), **(readonly_mounts or {}), **(writable_mounts or {})}.items():
-        root = source.resolve()
-        for directory in hidden:
-            if directory.is_relative_to(root) and directory.is_dir():
-                command += ['--tmpfs', str(Path(destination) / directory.relative_to(root))]
+    hidden = (package / 'data' / 'benchmarks', package / 'local_checks',
+              package.parent.parent / 'benchmarks', cache_root())
+    mounts = {'/usr': Path('/usr'), '/workspace': workspace, '/home/agent': profile,
+              **(readonly_mounts or {}), **(writable_mounts or {})}
+    command += mask_mounted_directories(hidden, mounts)
     return command
 
 

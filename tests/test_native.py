@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from harness_lab.acquisition import cache_root
+
 
 FIXTURE = r'''
 import json
@@ -86,7 +88,7 @@ class NativeCodexTests(unittest.TestCase):
         cli.write_text(f"#!/usr/bin/python3\nDISCOVERY={discovery!r}\n" + FIXTURE)
         cli.chmod(0o700)
         env = {**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"], "CODEX_HOME": str(profile),
-               "HOME": str(root / "home")}
+               "HOME": str(root / "home"), "HARNESS_LAB_CACHE": str(cache_root())}
         env.pop("HARNESS_LAB_INFERENCE_URL", None)
         if portable:
             env["PATH"] = str(root)

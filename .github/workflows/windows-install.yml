@@ -9,7 +9,7 @@ on:
       - scripts/install.py
       - setups/**
       - src/harness_lab/**
-      - benchmarks/serving/**
+      - benchmarks/index/**
       - pyproject.toml
       - uv.lock
       - .gitattributes

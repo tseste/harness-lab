@@ -10,7 +10,9 @@ import subprocess
 import sys
 import tomllib
 
+from .acquisition import cache_root
 from .evaluation import DATA, LOCAL_CHECKS, SOURCE_DATA, copy_input, fingerprint, inventory
+from .execution import mask_mounted_directories
 
 
 USER_FILES = ("AGENTS.md", "AGENTS.override.md", "config.toml", "hooks.json")
@@ -109,6 +111,7 @@ class NativeContext:
         self.cwd = Path.cwd()
         self.everyday = settings["profile"] == "everyday"
         self.project = project_root(self.cwd) if self.everyday else None
+        self.benchmark_cache = cache_root().resolve()
         self.home = assets / "home"
         self.home.mkdir()
         self.profile = self.home / ".codex"
@@ -140,10 +143,10 @@ class NativeContext:
             for name in (*USER_FILES, *USER_DIRECTORIES):
                 source = host_profile / name
                 if source.exists():
-                    copy_context(source, self.profile / name)
+                    self._copy_everyday_context(source, self.profile / name)
             user_skills = host_home / ".agents" / "skills"
             if user_skills.exists():
-                copy_context(user_skills, self.home / ".agents" / "skills")
+                self._copy_everyday_context(user_skills, self.home / ".agents" / "skills")
             user_settings = config(self.profile / "config.toml")
             documents = doc_files(user_settings)
             provider = user_settings.get("model_provider")
@@ -178,13 +181,19 @@ class NativeContext:
         if installed_binary:
             settings["native_executable_sha256"] = binary_hash
 
+    def _copy_everyday_context(self, source, target):
+        path = source.resolve()
+        if path.is_relative_to(self.benchmark_cache) or self.benchmark_cache.is_relative_to(path):
+            raise ValueError(f"Native context overlaps the benchmark cache: {source}")
+        copy_context(source, target)
+
     def _snapshot_project(self, layer, name):
         path = layer / name
         if path.exists():
             if path.resolve(strict=True) != path:
                 raise ValueError(f"Native project context contains a link: {path}")
             target = self.project_context / path.relative_to(self.project_base)
-            copy_context(path, target)
+            self._copy_everyday_context(path, target)
             self.project_mounts[path] = target
 
     def workspace(self, state, isolated_workspace):
@@ -244,18 +253,21 @@ class NativeContext:
         command = [self.bwrap, "--unshare-all", "--share-net", "--die-with-parent", "--new-session",
                    "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev",
                    "--tmpfs", "/tmp"]
+        system_mounts = {"/usr": Path("/usr")}
         for root in ("/bin", "/sbin", "/lib", "/lib64"):
             path = Path(root)
             if path.is_symlink():
                 command += ["--symlink", os.readlink(path), root]
             elif path.is_dir():
                 command += ["--ro-bind", root, root]
+                system_mounts[root] = path
         for name in SYSTEM_FILES:
             if Path(name).is_file():
                 command += ["--ro-bind", name, name]
         for name in ("/etc/ssl/certs", "/etc/pki/tls/certs"):
             if Path(name).is_dir():
                 command += ["--ro-bind", name, name]
+                system_mounts[name] = Path(name)
         # An installed wheel can live beneath the system Python runtime mount.
         programs = {DATA, SOURCE_DATA, *(path.parent for path in LOCAL_CHECKS.values())}
         for prefix in (Path("/usr/lib"), Path("/usr/local/lib")):
@@ -270,7 +282,12 @@ class NativeContext:
             command += ["--ro-bind", str(source), str(destination)]
         guest_binary = "/run/harness-lab/codex"
         command += ["--ro-bind", str(self.binary), guest_binary, "--bind", str(home), str(guest_home),
-                    "--bind", str(workspace), str(workspace), "--chdir", str(workspace), "--remount-ro", "/"]
+                    "--bind", str(workspace), str(workspace), "--chdir", str(workspace)]
+        command += mask_mounted_directories((self.benchmark_cache,), {
+            **system_mounts, **{str(target): source for target, source in mounts.items()},
+            guest_binary: self.binary, str(guest_home): home, str(workspace): workspace,
+        })
+        command += ["--remount-ro", "/"]
         sandbox_env.update(PATH="/usr/bin:/bin:/usr/local/bin", TMPDIR="/tmp")
         command.append("--")
         try:

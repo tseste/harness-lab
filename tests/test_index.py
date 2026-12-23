@@ -115,10 +115,13 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(ids(paired), ids(baseline))
 
     def test_pinned_input_drift_is_rejected(self):
-        data = self.copy_catalog()
-        (data / "release-verification" / "prompt.md").write_text("Different prompt")
-        with self.assertRaises(ValueError):
-            ev.task_source("release-verification")
+        task = ev.task_source("release-verification")
+        cache = self.root / "isolated"
+        copy = shutil.copytree(task["source"], cache / task["source"].name)
+        (copy / "prompt.md").write_text("Different prompt")
+        with patch.dict(os.environ, HARNESS_LAB_CACHE=str(cache), HARNESS_LAB_OFFLINE="1"):
+            with self.assertRaisesRegex(ValueError, "changed|integrity|corrupt"):
+                ev.task_source("release-verification")
 
     def test_unsolved_import_is_a_scored_failure(self):
         for name in sorted(TERMINAL):

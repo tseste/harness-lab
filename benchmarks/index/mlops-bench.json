@@ -1,5 +1,6 @@
 {
   "id": "mlops-bench",
+  "adapter": "mlops-contract",
   "source": "https://github.com/oracle-samples/mlops-bench",
   "revision": "8f48b685df0491af048bde4b56c7917d0e42d336",
   "coverage": "subset",

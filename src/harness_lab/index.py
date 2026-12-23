@@ -19,8 +19,9 @@ def load_registry(directory):
         if not isinstance(release, dict):
             raise ValueError(f"Invalid index release: {path.name}")
         source, revision = release.get("source"), release.get("revision")
-        coverage, scoring = release.get("coverage"), release.get("scoring")
+        coverage, scoring, adapter = release.get("coverage"), release.get("scoring"), release.get("adapter")
         if (release.get("id") != path.stem or coverage not in ("complete", "subset")
+                or adapter not in ("plain", "mlops-contract", "terminal-bench-2")
                 or not isinstance(source, str) or not source.strip()
                 or not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision)
                 or not isinstance(scoring, str) or not scoring.strip()
@@ -44,7 +45,7 @@ def load_registry(directory):
             if name in tasks or identity in identities:
                 raise ValueError(f"Duplicate task ID or source identity: {name}")
             identities.add(identity)
-            tasks[name] = {**task, "benchmark": path.stem, "source": source, "revision": revision,
+            tasks[name] = {**task, "benchmark": path.stem, "source": source, "revision": revision, "adapter": adapter,
                            "coverage": coverage, "scoring": scoring}
     return tasks
 
@@ -79,10 +80,9 @@ def select(registry, *, benchmark, perspective, task, default_task):
     return requested, excluded, tags
 
 
-def selection_plan(tasks, *, benchmark, perspectives, excluded, repeats, arms):
-    entries = [task["index"] or {"id": task["name"], "grader": task["grading"]["mode"]} for task in tasks]
+def selection_plan(entries, *, benchmark, perspectives, excluded, repeats, arms):
     families = {entry.get("family", entry["id"]) for entry in entries}
     return {"benchmark": benchmark, "perspectives": perspectives, "tasks": entries,
             "excluded": excluded, "repeats": repeats, "families": len(families), "arms": arms,
-            "attempts": len(tasks) * repeats * len(arms),
+            "attempts": len(entries) * repeats * len(arms),
             "subset": bool(excluded or any(entry.get("coverage") == "subset" for entry in entries))}

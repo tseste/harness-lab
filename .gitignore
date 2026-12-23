@@ -1,4 +1,5 @@
 sources/
+!/benchmarks/index/sources/
 *.zip
 __pycache__/
 *.py[cod]

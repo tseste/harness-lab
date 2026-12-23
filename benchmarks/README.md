@@ -16,7 +16,7 @@ The Engineering Index pins the tasks in each release and records their upstream 
 | `--task release-verification` | One registered problem. Use a directory such as `--task ./my-task` for a local task. |
 | `--task implement --perspective ml` | The original curated suite of three Oracle MLOps-Bench gates |
 
-Run a preview with `--harness codex` to see the JSON plan without a model, Codex sign-in, or inference. Unset `HARNESS_LAB_INFERENCE_URL` to select more than one problem.
+Use `--dry-run` to preview the JSON plan without downloading tasks, signing in to Codex, or calling a model. Unset `HARNESS_LAB_INFERENCE_URL` for evaluations that run more than one problem.
 
 ```sh
 harness-lab eval --harness codex --benchmark terminal-bench-2 --dry-run
@@ -25,21 +25,33 @@ harness-lab eval --harness codex --perspective ml,debugging --repeats 2 --dry-ru
 
 The plan lists task IDs, exclusions, subset status, arms, repeat count, distinct families, and total attempts. Unknown selectors and empty selections fail. Each selected task counts once per repeat and arm, even if it matches several tags. [Coverage and gaps](categories.md)
 
+### Cache benchmark tasks
+
+The package includes the index and source metadata. When you select an indexed task for evaluation, Harness Lab downloads its pinned inputs on first use, verifies their hashes, and caches the prepared task after checking its inventory against the index.
+
+Use `--fetch-only` to prepare tasks before running an evaluation. This requires neither Codex sign-in nor a model. The command prints each task ID and its cache path, separated by a tab.
+
+```sh
+harness-lab eval --harness codex --benchmark harness-lab --fetch-only
+```
+
+Set `HARNESS_LAB_CACHE` to an absolute path to choose the cache directory. The default is `$XDG_CACHE_HOME/harness-lab` when `XDG_CACHE_HOME` is an absolute path, or `~/.cache/harness-lab` otherwise. Set `HARNESS_LAB_OFFLINE=1` to allow only already cached benchmark inputs. Inference still follows the selected backend's network settings.
+
 ## Individual problems
 
 | Problem | Use it to test whether the agent can | `--task` value |
 | --- | --- | --- |
-| [API pagination](api-pagination/prompt.md) | Add cursor pagination while preserving the existing catalog response and filters | `api-pagination` |
-| [Checkout incident diagnosis](checkout-incident/prompt.md) | Identify the cause of checkout timeouts, cite the matching traces, and select a recovery action | `checkout-incident` |
-| [Training data quality](training-data-quality/prompt.md) | Find invalid features and labels, mismatched schema versions, and overlap between training and holdout entities | `training-data-quality` |
-| [Network segmentation](network-segmentation/prompt.md) | Apply a narrow policy change and preserve every other flow decision | `network-segmentation` |
-| [Oracle serving gate](serving/) | Accept healthy request windows and flag excessive p95 latency, 5xx error rates, or stale telemetry in a release report | `serving` |
-| [Oracle feature parity gate](feature-parity/) | Check for skew between offline and online feature values and flag stale records | `feature-parity` |
-| [Oracle monitoring gate](monitoring-regression/) | Flag excessive alert rates and metric drift against a baseline | `monitoring-regression` |
-| [ML release verification](release-verification/) | Reconcile model release evidence, identify the mismatched artifact, and write a verdict while preserving the original files | `release-verification` |
-| [Log regex](regex-log/prompt.md) | Extract the last valid date from each log line that contains a valid IPv4 address | `regex-log` |
-| [Raman peak fitting](raman-fitting/prompt.md) | Fit the G and 2D peaks in a measured graphene spectrum | `raman-fitting` |
-| [Scheduling under constraints](constraints-scheduling/prompt.md) | Produce a valid calendar invitation from three calendars and a set of availability constraints | `constraints-scheduling` |
+| [API pagination](index/sources/api-pagination.json) | Add cursor pagination while preserving the existing catalog response and filters | `api-pagination` |
+| [Checkout incident diagnosis](index/sources/checkout-incident.json) | Identify the cause of checkout timeouts, cite the matching traces, and select a recovery action | `checkout-incident` |
+| [Training data quality](index/sources/training-data-quality.json) | Find invalid features and labels, mismatched schema versions, and overlap between training and holdout entities | `training-data-quality` |
+| [Network segmentation](index/sources/network-segmentation.json) | Apply a narrow policy change and preserve every other flow decision | `network-segmentation` |
+| [Oracle serving gate](index/sources/serving.json) | Accept healthy request windows and flag excessive p95 latency, 5xx error rates, or stale telemetry in a release report | `serving` |
+| [Oracle feature parity gate](index/sources/feature-parity.json) | Check for skew between offline and online feature values and flag stale records | `feature-parity` |
+| [Oracle monitoring gate](index/sources/monitoring-regression.json) | Flag excessive alert rates and metric drift against a baseline | `monitoring-regression` |
+| [ML release verification](index/sources/release-verification.json) | Reconcile model release evidence, identify the mismatched artifact, and write a verdict while preserving the original files | `release-verification` |
+| [Log regex](index/sources/regex-log.json) | Extract the last valid date from each log line that contains a valid IPv4 address | `regex-log` |
+| [Raman peak fitting](index/sources/raman-fitting.json) | Fit the G and 2D peaks in a measured graphene spectrum | `raman-fitting` |
+| [Scheduling under constraints](index/sources/constraints-scheduling.json) | Produce a valid calendar invitation from three calendars and a set of availability constraints | `constraints-scheduling` |
 
 ### Grading and scope
 
@@ -140,7 +152,7 @@ my-task/
 3. Check both groups against the starter and a known-good result. The starter should fail F2P and pass P2P. The reference should pass both.
 4. Pass `--task ./my-task` to the [automated command above](#native-codex) without `--perspective`, or use the same prompt and starter files in the subscription walkthrough. A folder path works without registering the problem in Harness Lab.
 
-The automated runner passes `prompt.md` to the harness and exposes `workspace/` to the agent. It runs the verifier after each trial. Code verifiers run in a network-disabled sandbox. [Example task layout](release-verification/)
+The automated runner passes `prompt.md` to the harness and exposes `workspace/` to the agent. It runs the verifier after each trial. Code verifiers run in a network-disabled sandbox. [Example task layout](https://github.com/tseste/harness-lab/tree/0ccc35a8c51c69fa8af6da2ffeba8662c421b004/benchmarks/release-verification)
 
 Tasks can add `grading.json` to select a grading mode. The selection is recorded in task inputs and must match when reusing measured results.
 
@@ -148,17 +160,15 @@ Tasks can add `grading.json` to select a grading mode. The selection is recorded
 | --- | --- |
 | `pytest` (default when absent) | The trusted verifier can import submitted modules and write to the workspace, preserving compatibility with existing Python tasks. Imported submissions share pytest's interpreter and can affect assertions or reports. Use this mode when that code is trusted. It does not isolate hostile code from scoring. Trusted verifier support files and parametrized tests remain supported. |
 | `data-only` | For trusted verifiers that read artifacts, as in release verification. The workspace is absent from Python's import path. The verifier must avoid loading or executing workspace code. |
-| `serving-rpc-v1`, `feature-parity-rpc-v1`, `monitoring-rpc-v1` | Adapters for the shipped Oracle problems' public APIs. The tests exchange JSON and artifacts with submitted code running in a separate application sandbox. |
+| `serving-rpc-v1`, `feature-parity-rpc-v1`, `monitoring-rpc-v1` | Adapters for the indexed Oracle problems' public APIs. The tests exchange JSON and artifacts with submitted code running in a separate application sandbox. |
 
 For example, the release-verification task declares `{"mode": "data-only"}`. A data-only task can declare `{"mode": "data-only", "groups": ["f2p"]}` to preserve an upstream pass-all grader with no separate P2P score. New code tasks can use their own application adapter to separate submitted code from score generation.
 
 ### Register a release
 
-Add a manifest under `benchmarks/index/` with the source revision, coverage, scoring, and pinned inventory digest for each task. Preserve upstream IDs, splits, and scoring where available. Record fixture and runtime adaptations alongside each task. Assign perspective tags for useful selections across releases. [Manifest examples](index/) · [Registry format](../src/harness_lab/index.py)
+Add the release under `benchmarks/index/` with its source revision, adapter, coverage, scoring, and the prepared inventory digest for each task. Preserve upstream IDs, splits, and scoring where available. Assign perspective tags for selection across releases. [Manifest examples](index/) · [Registry format](../src/harness_lab/index.py)
 
-To distribute a new task with the CLI, include its directory in the source distribution and wheel configuration. Bundle inputs and license notices where redistribution permits. Record pinned acquisition instructions for inputs that require separate access. [Package configuration](../pyproject.toml)
-
-To reproduce the adapted Terminal-Bench 2.0 subset, run `python scripts/import_terminal_bench_2.py <local-clone> --check` from the Harness Lab repository root. Supply the path to a local upstream clone containing the pinned revision. The check compares generated bytes without writing files. [Terminal-Bench 2.0 manifest](index/terminal-bench-2.json) · [Upstream source](https://github.com/harbor-framework/terminal-bench-2)
+For each indexed task, add `benchmarks/index/sources/<task-id>.json` with its pinned inputs, hashes, licensing, and upstream provenance. Add any necessary fixture or runtime adaptations in the adapter code, then check the prepared inventory with `--fetch-only` using an empty cache. [Source metadata examples](index/sources/) · [Task adapters](../src/harness_lab/adapters.py)
 
 ## Extend to another harness
 

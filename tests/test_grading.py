@@ -83,10 +83,7 @@ class GradingTests(unittest.TestCase):
                                                       "local": {"passed": 7, "total": 7}})
 
     def test_release_data_only_starter_and_reference(self):
-        source = Path(__file__).resolve().parents[1] / "benchmarks/release-verification"
-        if not source.is_dir():
-            self.skipTest("Release-verification fixture is available only in a checkout")
-        task = task_source(str(source))
+        task = task_source("release-verification")
         for reference in (False, True):
             with self.subTest(reference=reference), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)

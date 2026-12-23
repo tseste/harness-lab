@@ -1,1 +1,0 @@
-"""MLOps Bench stage contracts."""

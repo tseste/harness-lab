@@ -94,7 +94,7 @@ harness-lab eval --harness codex --task release-verification \
 
 The runner prints the Markdown report path and the path to the adjacent `<report>.attempts.json` records. Use `--output FILE` to choose where to save the report. [Benchmark guide](benchmarks/README.md) · [Report template](src/harness_lab/report-template.md)
 
-Select a pinned release with `--benchmark ID` or tasks across sources with `--perspective TAG`. Add `--dry-run` to preview the selection and attempt count. [Benchmark selection](benchmarks/README.md#select-tasks)
+Select a pinned release with `--benchmark ID` or tasks across sources with `--perspective TAG`. Evaluations cache verified benchmark files on first use. Add `--dry-run` to preview the selection and attempt count without downloads, or `--fetch-only` to warm the cache without a model. [Benchmark selection](benchmarks/README.md#select-tasks) · [Cache settings](benchmarks/README.md#cache-benchmark-tasks)
 
 To test a full replacement of the project’s `AGENTS.md`, use `--change instructions ./candidate.md`. This uses a temporary file mount on Linux with bubblewrap. The report shows the file diff and whether the rendered instructions contained the selected text.
 
@@ -128,7 +128,7 @@ Codex supports native sign-in and an isolated Responses-compatible endpoint back
 
 ## Development
 
-Run the validator, tests, and package build with uv.
+Run the validator, tests, and package build with uv. The first run of the benchmark tests needs network access to fill the cache. [Cache settings](benchmarks/README.md#cache-benchmark-tasks)
 
 ```sh
 uv run --locked --extra eval python scripts/validate.py
