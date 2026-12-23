@@ -127,6 +127,14 @@ class NativeCodexTests(unittest.TestCase):
         self.assertEqual(records["settings"]["model"], "fixture-model")
         self.assertNotIn("Candidate instructions", records_path.read_text())
         attempts = records["attempts"]
+        self.assertIn("verified completions", report_path.read_text()[:450].lower())
+        self.assertEqual(len({row["attempt_id"] for row in attempts}), len(attempts))
+        self.assertEqual(len({row["run_id"] for row in attempts}), 1)
+        for arm, summary in records["measurement"]["arms"].items():
+            assigned = [a for a in attempts if a["arm"] == arm]
+            self.assertEqual(summary["completion"]["total"], len(assigned))
+            self.assertEqual(summary["tokens"]["total"], sum(a["tokens"] for a in assigned))
+        self.assertEqual(set(records["measurement"]["tasks"]), {a["task"] for a in attempts})
         self.assertEqual(set(records["task_fingerprints"]), {row["task"] for row in attempts})
         count = 3 if suite else 2
         if suite == "mixed":
@@ -150,6 +158,15 @@ class NativeCodexTests(unittest.TestCase):
                 self.assertEqual(row["tests"]["p2p"], {"passed": 3, "total": 3})
                 has_skill = change_type == "skill" and row["arm"] == "candidate"
                 self.assertEqual(row["tokens"], 90 if has_skill else 100)
+                self.assertEqual(row["files_touched"], 1)
+                self.assertEqual(row["lines_added"], 1)
+                self.assertEqual(row["binary_files"], 0)
+                self.assertEqual(row["failed_checks"], [])
+                self.assertIsNone(row["agent_turns"])
+                self.assertGreaterEqual(row["setup_seconds"], 0)
+                self.assertGreater(row["grading_seconds"], 0)
+                for key in ("run_id", "attempt_id", "setup_sha256", "coverage", "trace"):
+                    self.assertIn(key, row)
         if change_type:
             self.assertEqual(records["change"]["type"], change_type)
             self.assertRegex(records["change"]["sha256"], r"^[0-9a-f]{64}$")

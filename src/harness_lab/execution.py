@@ -259,8 +259,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
         body = self.rfile.read(length)
         try:
-            response = self.server.forward(self.path, body)
+            response, observation = self.server.forward(self.path, body)
             with response:
+                if observation is not None:
+                    observation.start(response.status, response.headers)
                 self.send_response(response.status)
                 for name in ('Content-Type', 'Content-Length'):
                     if response.headers.get(name):
@@ -268,8 +270,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header('Connection', 'close')
                 self.end_headers()
                 while chunk := response.read1(65536):
+                    if observation is not None:
+                        observation.feed(chunk)
                     self.wfile.write(chunk)
                     self.wfile.flush()
+                if observation is not None:
+                    observation.finish()
         except (OSError, urllib.error.URLError, http.client.HTTPException):
             # Never include upstream exception strings: they can contain auth URLs.
             if not self.wfile.closed:
@@ -296,7 +302,8 @@ class _UnixConnection(http.client.HTTPConnection):
 
 
 @contextlib.contextmanager
-def inference_relay(socket_path: Path, endpoint: str, headers: dict[str, str], model: str, *, observe_first=None):
+def inference_relay(socket_path: Path, endpoint: str, headers: dict[str, str], model: str, *,
+                    observe_first=None, response_telemetry=None):
     """Expose only fixed POST routes to one explicitly configured provider URL."""
     parsed = urllib.parse.urlsplit(endpoint)
     if (parsed.scheme not in {'http', 'https'} or not parsed.hostname
@@ -327,10 +334,12 @@ def inference_relay(socket_path: Path, endpoint: str, headers: dict[str, str], m
         request = urllib.request.Request(endpoint.rstrip('/') + path, data=body,
                                          headers={**headers, 'Content-Type': 'application/json'},
                                          method='POST')
+        observation = response_telemetry.begin(path) if response_telemetry is not None else None
         try:
-            return opener.open(request, timeout=600)
+            response = opener.open(request, timeout=600)
         except urllib.error.HTTPError as error:
-            return error
+            response = error
+        return response, observation
 
     server.forward = forward
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -350,31 +359,22 @@ def _inside(command: list[str]) -> int:
         connection = _UnixConnection('/run/inference.sock')
         connection.request('POST', path, body=body,
                            headers={'Content-Type': 'application/json'})
-        return connection.getresponse()
+        return connection.getresponse(), None
 
     server.forward = forward
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         return subprocess.call(command)
     finally:
-        server.shutdown()
+        # All serving threads are daemon threads and the process is exiting.
         server.server_close()
 
 
 def read_usage(events: Path) -> dict:
-    """Read actual Codex final usage; absent telemetry remains unknown."""
-    result = {'input_tokens': None, 'cached_input_tokens': None, 'output_tokens': None}
-    for line in events.read_text(encoding='utf-8', errors='replace').splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(event, dict) and event.get('type') == 'turn.completed':
-            usage = event.get('usage') or {}
-            for key in result:
-                if isinstance(usage.get(key), int):
-                    result[key] = (result[key] or 0) + usage[key]
-    return result
+    """Keep the exec JSONL parser available to the native backend."""
+    from .codex_telemetry import read_usage as parse_usage
+
+    return parse_usage(events)
 
 
 def request_skill_metadata(body):
@@ -411,6 +411,9 @@ def execute_trial(*, workspace: Path, prompt: str, profile: Path,
     HARNESS_LAB_INFERENCE_API_KEY and HARNESS_LAB_INFERENCE_HEADERS (JSON) stay
     exclusively in the host relay; neither enters the sandbox or saved artifacts.
     """
+    from .codex_telemetry import ResponseTelemetry
+
+    setup_started = time.monotonic()
     output.mkdir(parents=True, exist_ok=True)
     if settings.get('profile', 'clean') != 'clean':
         raise ValueError('The endpoint runner requires the clean profile')
@@ -456,8 +459,7 @@ def execute_trial(*, workspace: Path, prompt: str, profile: Path,
     if developer_instructions is not None:
         codex += ['-c', 'developer_instructions=' + json.dumps(developer_instructions, ensure_ascii=False)]
     events = output / 'events.jsonl'
-    started = time.monotonic()
-    status = 'error'
+    response_telemetry = ResponseTelemetry(MAX_BODY)
     prompt_skills = None
     request_observed = False
 
@@ -473,21 +475,27 @@ def execute_trial(*, workspace: Path, prompt: str, profile: Path,
                   '/run/inference.sock': socket_path}
         command = sandbox_command(workspace=workspace, profile=profile, readonly_mounts=mounts)
         command += ['/usr/bin/python3', '/opt/execution.py', '--inside', *codex]
-        with inference_relay(socket_path, endpoint, headers, settings['model'], observe_first=observe_first), \
+        with inference_relay(socket_path, endpoint, headers, settings['model'], observe_first=observe_first,
+                             response_telemetry=response_telemetry), \
                 events.open('wb') as stdout, \
                 (output / 'stderr.log').open('wb') as stderr:
+            started = time.monotonic()
             process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=stdout,
                                        stderr=stderr, start_new_session=True)
             try:
                 process.communicate(prompt.encode(), timeout=settings.get('timeout_seconds', 600))
+                stopped = time.monotonic()
                 status = 'completed' if process.returncode == 0 else 'error'
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
+                stopped = time.monotonic()
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
                 process.communicate()
                 status = 'timeout'
     collect_agent_output(profile, output)
-    result = {'status': status, 'exit_code': process.returncode, 'agent_seconds': time.monotonic() - started,
-              **read_usage(events), 'cost_usd': None,
+    result = {'status': status, 'exit_code': process.returncode, 'agent_seconds': stopped - started,
+              'runner_setup_seconds': started - setup_started,
+              **response_telemetry.merge(read_usage(events)),
               'profile': 'clean', 'isolation': 'verified' if request_observed else 'exploratory',
               'prompt_skills': prompt_skills,
               'provenance': {'backend': 'codex-bwrap-inference-relay',
@@ -495,7 +503,8 @@ def execute_trial(*, workspace: Path, prompt: str, profile: Path,
                              'model': settings['model'],
                              'isolation': 'fresh filesystem, PID and network namespaces',
                              'inference_url': endpoint,
-                             'usage_source': 'Codex turn.completed JSONL events'}}
+                             'usage_source': 'Responses API completion events',
+                             'tool_calls_source': 'Codex exec JSONL tool events'}}
     (output / 'execution.json').write_text(json.dumps(result, indent=2) + '\n')
     return result
 

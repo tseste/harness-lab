@@ -118,9 +118,16 @@ Each trial starts with the same frozen task files and an empty profile. Trials r
 
 The serving grader calls the submitted API in a separate sandbox that keeps the tests and results outside the submission’s reach.
 
-Open `report.md` and `report.json` in the printed run directory for task completion, new behavior (F2P), preserved behavior (P2P), median time, and reported usage. A baseline run reports one setup. A comparison reports both setups and their differences when the results are comparable. The runner grades timed-out workspaces after execution stops and counts them as incomplete. It records infrastructure failures separately and marks missing telemetry `N/A`.
+Open `report.md` and `report.json` in the printed run directory for task completion, new behavior (F2P), preserved behavior (P2P), and the shared measurements below. A baseline run reports one setup. A comparison reports both setups and their differences when the results are comparable. The runner grades timed-out workspaces after execution stops and counts them as incomplete. It records infrastructure failures separately.
 
 A submission that fails to import fails its declared checks. API exceptions fail the affected checks. Verifier collection and sandbox startup errors count as infrastructure failures.
+
+### Read the measurements
+
+- **Workspace changes.** The final diff compares the prepared workspace with the workspace after execution and before grading. It excludes `.git` and edits that were reverted during the attempt. Binary changes count as changed files and contribute zero text lines. Unsafe or oversized snapshots make workspace change counts unavailable, and a diff that exceeds the line comparison limits can still report file counts.
+- **Time and turns.** Compare agent wall time for execution and end-to-end time for the whole attempt. Reports show setup and grading times separately. Native Codex marks agent turns as unknown because its CLI turn events lack model-response boundaries. The endpoint relay counts distinct completed model responses when it observes complete response boundaries.
+- **Coverage and spend.** The summary shows median, range, and measured attempts out of assigned attempts. A dash means unavailable. Paired differences for a metric require observations for both arms on every comparable pair in the group. Spend uses reported USD amounts only, and the report gives cost per verified completion only when every assigned attempt has reported spend and at least one passed.
+- **Trace evidence.** The attempt records retain structured trace counts, digests, and references. Keep the raw endpoint run directory private because workspaces and logs can contain task content. Review instruction replacement diffs before sharing a native report.
 
 ## Extend a measured setup
 

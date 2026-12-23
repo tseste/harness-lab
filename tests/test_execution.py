@@ -161,11 +161,17 @@ pathlib.Path('/workspace/proof').write_text('isolated')
                             'name': 'exec_command', 'arguments': json.dumps({
                                 'cmd': 'printf isolated > /workspace/fixture-proof',
                                 'max_output_tokens': 1000, 'yield_time_ms': 1000})}
+                items = [item]
+                if len(requests) == 1:
+                    items.extend(dict(item, id=f'fc_{i}', call_id=f'call_{i}',
+                                      arguments=json.dumps({'cmd': 'true'})) for i in (2, 3))
+                response_id = f'resp_{len(requests)}'
                 events = [
-                    {'type': 'response.created', 'response': {'id': 'resp_fixture'}},
-                    {'type': 'response.output_item.done', 'output_index': 0, 'item': item},
-                    {'type': 'response.completed', 'response': {'id': 'resp_fixture',
-                     'status': 'completed', 'output': [item], 'usage': {
+                    {'type': 'response.created', 'response': {'id': response_id}},
+                    *({'type': 'response.output_item.done', 'output_index': i, 'item': output}
+                      for i, output in enumerate(items)),
+                    {'type': 'response.completed', 'response': {'id': response_id,
+                     'status': 'completed', 'output': items, 'usage': {
                          'input_tokens': 7, 'output_tokens': 3, 'total_tokens': 10,
                          'input_tokens_details': {'cached_tokens': 0}}}},
                 ]
@@ -208,6 +214,9 @@ pathlib.Path('/workspace/proof').write_text('isolated')
                 self.assertEqual(result['status'], 'completed',
                                  (root / 'output/events.jsonl').read_text())
                 self.assertEqual(len(result['provenance']['agent_binary_sha256']), 64)
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(result['tool_calls'], 3)
+                self.assertEqual(result['agent_turns'], 2)
                 self.assertEqual(result['input_tokens'], 14)
                 self.assertEqual(result['output_tokens'], 6)
                 self.assertEqual((root / 'workspace/fixture-proof').read_text(), 'isolated')

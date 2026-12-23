@@ -13,15 +13,18 @@ from string import Template
 import subprocess
 import tempfile
 import time
+from uuid import uuid4
 
 from .evaluation import (GROUPS, SCHEMA, baseline_table, compare_results, comparison_table, copy_input,
-                         correctness_metrics, fingerprint, freeze_task, grade, inventory, rate, score_trial, summarize,
-                         verifier_score)
+                         correctness_metrics, fingerprint, freeze_task, grade, inventory, rate, record_attempt,
+                         score_trial, summarize, verifier_score)
 from .execution import read_usage
 from .exposure import (comparison_warning, observed_skill_changes, prompt_skill_paths, skill_exposure,
                        skill_identity, skill_name)
 from .grading import GROUP_TIMEOUT_SECONDS
+from .measurement import align_attempts, final_diff, snapshot
 from .native_isolation import NativeContext, copy_context, file_hash
+from .reporting import build_report, public_attempt, render_measurements
 
 OBSERVATIONS = ("Project instructions", "Prompt skills", "Discovered skills", "Hooks", "Local plugins")
 NOTES = "Token totals use counts reported by Codex. Timeouts count as incomplete."
@@ -156,14 +159,16 @@ def observe(codex, workspace, overrides, selected_instructions=None, *, env=None
 def execute(codex, workspace, prompt, overrides, timeout, events, *, env=None):
     command = [*codex, "exec", "--ephemeral", "--json", "--color", "never", "--skip-git-repo-check",
                *overrides, "-"]
-    started = time.monotonic()
     with events.open("wb") as stdout, events.with_suffix(".stderr").open("wb") as stderr:
+        started = time.monotonic()
         with subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,
                               start_new_session=os.name != "nt") as process:
             try:
                 process.communicate(prompt.encode(), timeout=timeout)
+                stopped = time.monotonic()
                 status = "completed" if process.returncode == 0 else "error"
             except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+                stopped = time.monotonic()
                 if os.name == "nt":
                     process.kill()
                 else:
@@ -175,20 +180,7 @@ def execute(codex, workspace, prompt, overrides, timeout, events, *, env=None):
                 if isinstance(error, KeyboardInterrupt):
                     raise
                 status = "timeout"
-    row = {"status": status, "agent_seconds": time.monotonic() - started, **read_usage(events)}
-    if status == "error":
-        row["error"] = f"Codex exited with status {process.returncode}."
-        for line in events.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(event, dict) and event.get("type") == "turn.failed":
-                error = event.get("error")
-                message = error.get("message") if isinstance(error, dict) else None
-                if isinstance(message, str):
-                    row["error"] = message.splitlines()[0][:400] if message else row["error"]
-    return row
+    return {"status": status, "exit_code": process.returncode, "agent_seconds": stopped - started, **read_usage(events)}
 
 
 def grade_native(workspace, verifier, output, python, runtime, *, mode, local_checks=None, groups=GROUPS):
@@ -218,16 +210,17 @@ def grade_native(workspace, verifier, output, python, runtime, *, mode, local_ch
 
 def observation_report(baseline, candidate, heading):
     lines = []
-    categories = baseline[0]["observed"]
     arms = [("Baseline", baseline)]
     if candidate is not None:
         arms.append(("Candidate", candidate))
+    categories = dict.fromkeys(key for _, rows in arms for row in rows for key in row.get("observed", {}))
     for label, rows in arms:
         lines += [f"{heading} {label}", ""]
         for key in categories:
             by_value = {}
             for row in rows:
-                by_value.setdefault(row["observed"][key], []).append(row["trial"])
+                values = row.get("observed", {}).get(key)
+                by_value.setdefault(tuple(values) if values is not None else None, []).append(row["trial"])
             for values, trials in by_value.items():
                 shown = ", ".join(values) if values else ("Unavailable" if values is None else "None reported")
                 lines.append(f"- **{key}** ({', '.join(trials)}) — {shown}")
@@ -242,11 +235,14 @@ def observation_report(baseline, candidate, heading):
         lines.append("")
     if candidate is None:
         return "\n".join(lines)
+    candidate = align_attempts(baseline, candidate)
+    if candidate is None:
+        return "\n".join(lines)
     lines += [f"{heading} Differences by trial pair", ""]
     comparable = False
     for before, after in zip(baseline, candidate):
         for key in categories:
-            old, new = before["observed"][key], after["observed"][key]
+            old, new = (row.get("observed", {}).get(key) for row in (before, after))
             if old is not None and new is not None:
                 comparable = True
                 added = sorted(set(new) - set(old))
@@ -264,37 +260,12 @@ def observation_report(baseline, candidate, heading):
 
 
 def problem_results(baseline, candidate, comparison, heading):
-    arms = [("Baseline", baseline)]
     if comparison is None:
-        summary = summarize(baseline)
-        metrics = baseline_table(summary)
-        has_local = "local" in summary
+        metrics = baseline_table(summarize(baseline))
     else:
         before, after, matched, _ = comparison
         metrics, _ = comparison_table(before, after, matched)
-        has_local = "local" in before or "local" in after
-        arms.append(("Candidate", candidate))
-    groups = GROUPS
-    columns = ["New behavior", "Preservation"]
-    if has_local:
-        groups += ("local",)
-        columns = ["Upstream new behavior", "Upstream preservation", "Local checks"]
-    attempts = [f"| Arm | Attempt | Result | {' | '.join(columns)} | Agent time | Tokens |",
-                "| --- | --- | --- |" + " ---: |" * (len(groups) + 2)]
-    errors = []
-    for label, rows in arms:
-        for row in rows:
-            tests = row["tests"] or {}
-            checks = [f"{tests[g]['passed']}/{tests[g]['total']}" if g in tests and tests[g]["total"] else "N/A"
-                      for g in groups]
-            elapsed = f"{row['agent_seconds']:.2f} s" if row["agent_seconds"] is not None else "N/A"
-            tokens = row["tokens"] if row["tokens"] is not None else "N/A"
-            attempts.append(f"| {label} | {row['trial']} | {row['status']} | {' | '.join(checks)} | {elapsed} | {tokens} |")
-            if row.get("error"):
-                errors.append(f"- {label} {row['trial']} — {row['error']}")
     return "\n".join([f"{heading} Results", "", *metrics, "",
-                      f"{heading} Attempts", "", *attempts, "",
-                      *([*errors, ""] if errors else []),
                       f"{heading} Observed configuration", "",
                       "Codex startup diagnostics expose prompt skills and discoveries from its skill registry.", "",
                       observation_report(baseline, candidate, heading + "#")])
@@ -395,7 +366,7 @@ def suite_results(results, comparisons=None, *, notes=NOTES):
     return [*sections, f"Check counts and median usage are pooled across all problems. {notes}"]
 
 
-def write_baseline_report(destination, context, results):
+def write_baseline_report(destination, measurements, context, results):
     if len(results) == 1:
         (_, rows), = results
         sections = [problem_results(rows["baseline"], None, None, "##"), NOTES]
@@ -403,12 +374,35 @@ def write_baseline_report(destination, context, results):
         sections = suite_results(results)
         for task, rows in results:
             sections += [problem_heading(task), problem_results(rows["baseline"], None, None, "###")]
-    destination.write_text("\n\n".join(["# Harness Lab baseline measurement", "\n".join(context), *sections]) + "\n",
-                           encoding="utf-8")
+    destination.write_text("\n\n".join(["# Harness Lab baseline measurement", measurements, "## Provenance",
+                                        "\n".join(context), *sections]) + "\n", encoding="utf-8")
 
 
-def write_report(destination, settings, change, results, records, *, change_type=None):
-    isolation = ", ".join(sorted({row["isolation"] for _, arms in results for rows in arms.values() for row in rows}))
+def write_report(destination, settings, change, results, attempts, *, change_record, change_type):
+    warnings = set()
+    if change is not None:
+        for _, rows in results:
+            baseline, candidate = rows["baseline"], rows["candidate"]
+            warning = comparison_warning(baseline, align_attempts(baseline, candidate) or candidate,
+                                         change_type=change_type)
+            if warning:
+                warnings.add(warning)
+    exploratory = bool(warnings)
+    attempts = [public_attempt(row) for row in attempts]
+    by_id = {row["attempt_id"]: row for row in attempts}
+    results = [(task, {arm: [by_id[row["attempt_id"]] for row in rows] for arm, rows in arms.items()})
+               for task, arms in results]
+    comparisons = []
+    if change is not None:
+        for task, rows in results:
+            before, after, matched, decision = compare_results(rows["baseline"], rows["candidate"])
+            comparisons.append((task["name"], (before, after, matched and not exploratory, decision)))
+    comparable = bool(comparisons) and all(comparison[2] for _, comparison in comparisons)
+    task_perspectives = {task["name"]: (task.get("index") or {}).get("perspectives", ()) for task, _ in results}
+    measurement = build_report(attempts, comparable=comparable, task_perspectives=task_perspectives)
+    records = write_attempt_records(destination, settings, change_record, results, attempts, measurement)
+    measurements = render_measurements(measurement, attempts)
+    isolation = ", ".join(sorted({row["isolation"] for row in attempts}))
     context = [*selection_context(settings, results),
                f"- Codex `{settings['agent_version']}` with model `{settings['model']}`",
                f"- Reasoning effort `{settings['reasoning_effort']}` and timeout `{settings['timeout_seconds']} s`",
@@ -417,16 +411,8 @@ def write_report(destination, settings, change, results, records, *, change_type
     if change is None:
         if isolation != "verified":
             context.append("- Exploratory measurement")
-        write_baseline_report(destination, context, results)
-        return None
-    warnings = {warning for _, rows in results if (
-        warning := comparison_warning(rows["baseline"], rows["candidate"], change_type=change_type)
-    )}
-    exploratory = bool(warnings)
-    comparisons = []
-    for task, rows in results:
-        before, after, matched, decision = compare_results(rows["baseline"], rows["candidate"])
-        comparisons.append((task["name"], (before, after, matched and not exploratory, decision)))
+        write_baseline_report(destination, measurements, context, results)
+        return None, records
     notes = NOTES if exploratory else f"{NOTES} Comparative metrics require matching trial coverage."
     if len(results) == 1:
         (_, rows), = results
@@ -445,16 +431,16 @@ def write_report(destination, settings, change, results, records, *, change_type
     if exploratory:
         decision = "Exploratory measurement. " + " ".join(sorted(warnings))
     template = Template(Path(__file__).with_name("report-template.md").read_text(encoding="utf-8"))
-    destination.write_text(template.substitute(context="\n".join(context), change=change, decision=decision,
+    destination.write_text(template.substitute(measurements=measurements, context="\n".join(context),
+                                               change=change, decision=decision,
                                                results="\n\n".join(sections)), encoding="utf-8")
-    return decision
+    return decision, records
 
 
-def write_attempt_records(destination, settings, change, results, attempts):
+def write_attempt_records(destination, settings, change, results, attempts, measurement):
     records = {"schema": SCHEMA, "settings": settings,
                "task_fingerprints": {task["name"]: fingerprint(task["inputs"]) for task, _ in results},
-               # Free-form error messages can include process output.
-               "attempts": [{key: value for key, value in row.items() if key != "error"} for row in attempts]}
+               "measurement": measurement, "attempts": attempts}
     if change is not None:
         records["change"] = change
     content = json.dumps(records, indent=2, sort_keys=True) + "\n"
@@ -506,9 +492,13 @@ def run(tasks, settings, source, binary, python, runtime, destination, *, change
                                    "driver_sha256": file_hash(driver),
                                    "evaluation_sha256": file_hash(driver.with_name("evaluation.py")),
                                    "grading_sha256": file_hash(driver.with_name("grading.py"))}
+    settings["execution_sha256"] = fingerprint({name: file_hash(driver.with_name(name))
+                                                for name in ("execution.py", "native_isolation.py", "exposure.py",
+                                                             "measurement.py", "codex_telemetry.py")})
     destination.parent.mkdir(parents=True, exist_ok=True)
     overrides = ["-c", "model=" + json.dumps(settings["model"]),
                  "-c", "model_reasoning_effort=" + json.dumps(settings["reasoning_effort"])]
+    run_id = uuid4().hex
     with tempfile.TemporaryDirectory(prefix="harness-lab-inputs-") as assets, \
             tempfile.TemporaryDirectory(prefix=".harness-lab-eval-", dir=Path.cwd()) as trials:
         assets, trials = Path(assets).resolve(), Path(trials).resolve()
@@ -546,38 +536,57 @@ def run(tasks, settings, source, binary, python, runtime, destination, *, change
                     name = f"trial-{repeat:03d}"
                     attempt = f"problem-{index}-{arm}-{name}"
                     state = assets / attempt
-                    workspace = context.workspace(state, trials / attempt)
-                    copy_input(task["workspace"], workspace, expected=task["inputs"]["workspace"])
-                    candidate_skill = None
-                    if change_type == "skill":
-                        target = None
-                        if arm == "candidate":
-                            target = workspace / ".agents" / "skills" / source.name
-                            if target.exists():
-                                raise ValueError(f"Candidate skill already exists in the task workspace: {source.name}")
-                            copy_input(frozen_skill, target, expected=skill_inventory)
-                        candidate_skill = {"name": exposed_name, "sha256": exposed_digest if target else None,
-                                           "expected_path": target / "SKILL.md" if target else None}
-                    command, env, source_path = context.attempt(state, workspace, replacement if arm == "candidate" else None)
                     print(f"{task['name']} · {arm}: trial {repeat}/{repeats}", flush=True)
-                    observed, exposure = observe(command, workspace, overrides, selected_instructions.get(arm),
-                                                 env=env, source_path=source_path, candidate_skill=candidate_skill)
+                    workspace = trials / attempt
+                    observed, exposure = dict.fromkeys(OBSERVATIONS), None
+                    if arm in selected_instructions:
+                        observed["Selected AGENTS.md"] = None
+                    before = setup_sha256 = setup_seconds = None
                     started = time.monotonic()
                     try:
+                        workspace = context.workspace(state, workspace)
+                        declared = copy_input(task["workspace"], workspace, expected=task["inputs"]["workspace"])
+                        candidate_skill = None
+                        if change_type == "skill":
+                            target = None
+                            if arm == "candidate":
+                                target = workspace / ".agents" / "skills" / source.name
+                                if target.exists():
+                                    raise ValueError("Candidate skill already exists in the task workspace")
+                                copy_input(frozen_skill, target, expected=skill_inventory)
+                                declared = inventory(workspace)
+                            candidate_skill = {"name": exposed_name, "sha256": exposed_digest if target else None,
+                                               "expected_path": target / "SKILL.md" if target else None}
+                        selected_replacement = replacement if arm == "candidate" else None
+                        command, env, source_path = context.attempt(state, workspace, selected_replacement)
+                        observed, exposure = observe(command, workspace, overrides, selected_instructions.get(arm),
+                                                     env=env, source_path=source_path, candidate_skill=candidate_skill)
+                        instruction_digest = (hashlib.sha256(selected_instructions[arm]).hexdigest()
+                                              if arm in selected_instructions else None)
+                        setup_sha256 = fingerprint({"context_sha256": settings["context_sha256"],
+                                                    "workspace": declared, "profile": settings["profile"],
+                                                    "instructions_sha256": instruction_digest})
+                        before = snapshot(workspace)
+                        setup_seconds = time.monotonic() - started
                         row = execute(command, workspace, task["prompt"], overrides, settings["timeout_seconds"],
                                       task_assets / f"{arm}-{name}.jsonl", env=env)
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
-                        row = {"status": "error", "error": str(error)}
-                    row.update(arm=arm, observed=observed, profile=settings["profile"], isolation=context.isolation)
+                        row = {"status": "setup_error" if setup_seconds is None else "error", "error": str(error)}
+                        if setup_seconds is None:
+                            setup_seconds = time.monotonic() - started
+                    row.update(final_diff(before, workspace))
+                    isolation = "exploratory" if row["status"] == "setup_error" else context.isolation
+                    row.update(arm=arm, observed=observed, profile=settings["profile"], isolation=isolation)
                     if exposure is not None:
                         row["skill_exposure"] = exposure
                     row = score_trial(row, task, name, started, workspace, task_assets / f"{arm}-{name}",
                                       python, runtime, grade_native)
+                    record_attempt(row, run_id, attempt, setup_sha256, setup_seconds)
                     rows[arm].append(row)
                     attempts.append(row)
             results.append((task, rows))
-        records = write_attempt_records(destination, settings, change_record, results, attempts)
-        decision = write_report(destination, settings, change, results, records, change_type=change_type)
+        decision, records = write_report(destination, settings, change, results, attempts,
+                                         change_record=change_record, change_type=change_type)
     print(f"Report: {destination}", flush=True)
     print(f"Attempt records: {records}", flush=True)
     if decision is not None:

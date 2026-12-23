@@ -127,7 +127,7 @@ class LocalReportTests(unittest.TestCase):
         from harness_lab.native import problem_results, suite_decision
 
         def attempt(passed):
-            return {"status": "failed", "trial": "1", "observed": {}, "tokens": None,
+            return {"status": "failed", "task": "serving", "trial": "1", "observed": {}, "tokens": None,
                     "agent_seconds": None, "tests": {"f2p": {"passed": 3, "total": 3},
                                                     "p2p": {"passed": 4, "total": 4},
                                                     "local": {"passed": passed, "total": 6}}}
@@ -137,7 +137,11 @@ class LocalReportTests(unittest.TestCase):
         self.assertIn("regress", result[3].lower())
         self.assertIn("regress", suite_decision([("serving", result)]).lower())
         native = problem_results(before, after, result, "##")
-        self.assertIn("2/6", native.split("## Attempts")[1])
+        from harness_lab.reporting import build_report, render_measurements
+        rows = [dict(before[0], arm="baseline"), dict(after[0], arm="candidate")]
+        table = render_measurements(build_report(rows, comparable=True), rows)
+        self.assertTrue(any("candidate" in line.lower() and "2/6" in line and "3/3" in line
+                            for line in table.splitlines()))
         meta = {"task": "serving", "task_inputs": {},
                 "settings": {"model": "fixture", "backend": "fixture", "harness": "codex"}}
         with tempfile.TemporaryDirectory() as directory:

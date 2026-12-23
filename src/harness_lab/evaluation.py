@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -12,7 +13,6 @@ import os
 from pathlib import Path
 import shutil
 import stat
-from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -25,6 +25,8 @@ from .acquisition import acquire
 from .exposure import comparison_warning, observed_skill_changes, skill_name
 from .grading import GROUP_TIMEOUT_SECONDS, ORACLE_APIS, TRUSTED_OVERHEAD_SECONDS
 from .index import CURATED_TASK, load_registry, select, selection_plan
+from .measurement import align_attempts, final_diff, matching_check_coverage, snapshot, summary as summarize
+from .reporting import build_report, public_attempt, render_measurements
 from .setup_layout import PROJECT_LAYOUT
 
 SCHEMA = 1
@@ -245,6 +247,33 @@ def verifier_score(group, test_file, report, returncode, log):
     return {"passed": passed, "total": len(cases)}
 
 
+def failed_checks(scores, verifier, output, local_checks):
+    """Keep only declared test identifiers and case positions from the reports."""
+    identifiers = []
+    for group, score in scores.items():
+        if score["passed"] == score["total"]:
+            continue
+        test_file = local_checks if group == "local" else verifier / f"test_{group}.py"
+        report = output / f"{group}.xml"
+        if test_file is None or not report.is_file():
+            return None
+        module = ast.parse(test_file.read_text(encoding="utf-8"))
+        declared = {node.name for node in ast.walk(module)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")}
+        cases = ET.parse(report).getroot().findall(".//testcase")
+        repeated_names = Counter(case.get("name", "").partition("[")[0] for case in cases)
+        for position, case in enumerate(cases, 1):
+            if not any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
+                continue
+            name, parameters, _ = case.get("name", "").partition("[")
+            if name in declared:
+                identifier = f"{name}#{position}" if parameters or repeated_names[name] > 1 else name
+            else:
+                identifier = f"case-{position}"
+            identifiers.append(f"{group}:{identifier}")
+    return identifiers
+
+
 def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, *, mode="pytest",
           local_checks: Path | None = None, groups=GROUPS):
     """Run the frozen verifier only after the agent has exited, without networking."""
@@ -294,17 +323,19 @@ def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, 
 
 
 def score_trial(row, task, trial, started, workspace, output, python, runtime, grader):
-    row.update(task=task["name"], trial=trial, tests=None, execution_status=row["status"])
+    row.update(task=task["name"], trial=trial, tests=None, execution_status=row["status"],
+               failed_checks=None, grading_seconds=None)
     groups = task["grading"].get("groups")
     options = {}
     if groups is not None:
         row["grading_groups"] = groups
         options["groups"] = tuple(groups)
     if row["status"] in {"completed", "timeout"}:
+        grading_started = time.monotonic()
+        local_checks = task.get("local_checks")
         try:
             if inventory(task["verifier"]) != task["inputs"]["verifier"]:
                 raise ValueError("Verifier changed after the task was loaded")
-            local_checks = task.get("local_checks")
             if local_checks is not None:
                 if hashlib.sha256(local_checks.read_bytes()).hexdigest() != task["inputs"]["local_checks_sha256"]:
                     raise ValueError("Local checks changed after the task was loaded")
@@ -315,13 +346,45 @@ def score_trial(row, task, trial, started, workspace, output, python, runtime, g
                 row["status"] = "passed" if all(s["passed"] == s["total"] for s in row["tests"].values()) else "failed"
         except (OSError, ValueError, subprocess.SubprocessError, ET.ParseError) as error:
             row.update(status="grader_error", error=str(error))
+        finally:
+            row["grading_seconds"] = time.monotonic() - grading_started
+        if row["tests"] is not None:
+            try:
+                row["failed_checks"] = failed_checks(row["tests"], task["verifier"], output, local_checks)
+            except (OSError, ValueError, SyntaxError, ET.ParseError):
+                # Missing evidence does not change the verifier's result.
+                pass
     row["trial_seconds"] = time.monotonic() - started
     # Missing usage stays null; absent provider pricing is never guessed.
-    for key in ("agent_seconds", "input_tokens", "cached_input_tokens", "output_tokens", "cost_usd"):
+    for key in ("agent_seconds", "input_tokens", "cached_input_tokens", "output_tokens", "cost_usd",
+                "tool_calls", "agent_turns", "quota"):
         row.setdefault(key, None)
     row["tokens"] = (row["input_tokens"] + row["output_tokens"]
                      if row["input_tokens"] is not None and row["output_tokens"] is not None else None)
     return row
+
+
+def record_attempt(row, run_id, attempt, setup_sha256, setup_seconds):
+    row.update(run_id=run_id, attempt_id=f"{run_id}/{attempt}", setup_sha256=setup_sha256,
+               setup_seconds=setup_seconds)
+    trace = row.get("trace")
+    if trace is not None:
+        row["trace"] = {**trace, "reference": f"{row['attempt_id']}#trace"}
+    else:
+        row["trace"] = None
+    fields = ("setup_sha256", "setup_seconds", "agent_seconds", "grading_seconds", "trial_seconds", "files_touched",
+              "lines_added", "lines_deleted", "binary_files", "input_tokens", "cached_input_tokens", "output_tokens",
+              "tokens", "tool_calls", "agent_turns", "cost_usd", "quota", "failed_checks", "trace")
+    row["coverage"] = {field: "measured" if row[field] is not None else "unknown" for field in fields}
+    if trace is not None:
+        event_counts = trace.get("codex_jsonl", {}).get("events", {})
+        if not event_counts or event_counts.get("missing"):
+            row["coverage"]["trace"] = "unknown"
+        elif any(event_counts.get(key) for key in ("invalid", "other")):
+            row["coverage"]["trace"] = "partial"
+    if row["grading_seconds"] is None:
+        for field in ("grading_seconds", "failed_checks"):
+            row["coverage"][field] = "not_run"
 
 
 def endpoint_skill_exposure(row, metadata, selection, *, candidate=False):
@@ -370,26 +433,31 @@ def prepare_endpoint_arm(arm, task, settings, skill, python, runtime, *, selecti
     write_json(arm / "run.json", metadata)
     original = {entry["path"]: entry for entry in task["inputs"]["workspace"]}
 
-    def attempt(repeat, *, inherited_setup=None, published_setup=None, setup_inputs=None, sequence=None):
+    def prepare(trial, inherited_setup, published_setup, setup_inputs):
         if inherited_setup is None and skill is None and "setup" in metadata:
             inherited_setup = arm / "setup"
             published_setup = metadata["published_setup"]
             setup_inputs = metadata["setup"]["files"]
-        trial = arm / f"trial-{repeat + 1:03d}"
+        if inherited_setup is not None and setup_inputs is None:
+            raise ValueError("The baseline setup is unavailable")
         workspace, profile, setup = materialize_trial(trial, task, settings["harness"], skill,
                                                      inherited_setup, published_setup,
                                                      skill_inputs=skill_inputs, setup_inputs=setup_inputs)
         declared = inventory(workspace)
+        profile_inputs = inventory(profile)
         overlay = [entry for entry in declared if original.get(entry["path"]) != entry]
         if "setup" not in metadata:
             frozen = arm / "setup"
-            frozen.mkdir()
-            for entry in overlay:
-                target = frozen / entry["path"]
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(workspace / entry["path"], target)
-            if inventory(frozen) != overlay:
-                raise ValueError("Setup changed while freezing the measured arm")
+            with tempfile.TemporaryDirectory(dir=arm) as temporary:
+                staging = Path(temporary) / "setup"
+                staging.mkdir()
+                for entry in overlay:
+                    target = staging / entry["path"]
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(workspace / entry["path"], target)
+                if inventory(staging) != overlay:
+                    raise ValueError("Setup changed while freezing the measured arm")
+                staging.rename(frozen)
             metadata["setup"] = {"files": overlay, "sha256": fingerprint(overlay)}
             metadata["declared_skills"] = [entry for entry in declared
                                            if "/skills/" in entry["path"] and entry["path"].endswith("/SKILL.md")]
@@ -397,35 +465,53 @@ def prepare_endpoint_arm(arm, task, settings, skill, python, runtime, *, selecti
             raise ValueError("Setup changed between trials. Frozen measured arms require identical inputs")
         metadata["published_setup"] = setup
         write_json(arm / "run.json", metadata)
-        started = time.monotonic()
+        codex_config = PROJECT_LAYOUT["codex"][1]
+        developer_instructions = None
+        if settings["harness"] == "codex" and setup and setup.get("instructions") == codex_config:
+            # The isolated CLI does not load project config for an untrusted workspace.
+            config = _safe_destination(workspace, codex_config)
+            with config.open("rb") as stream:
+                developer_instructions = tomllib.load(stream).get("developer_instructions")
+            if not isinstance(developer_instructions, str):
+                raise ValueError(f"Published Codex developer instructions are missing from {codex_config}.")
+        setup_sha256 = fingerprint({"workspace": declared, "profile": profile_inputs,
+                                    "published_setup": setup, "harness": settings["harness"]})
+        return workspace, profile, developer_instructions, setup_sha256
+
+    def attempt(repeat, *, inherited_setup=None, published_setup=None, setup_inputs=None, sequence=None):
+        trial = arm / f"trial-{repeat + 1:03d}"
         print(f"{arm.name}: trial {repeat + 1}/{settings['repeats']}", flush=True)
+        started = time.monotonic()
+        workspace = trial / "workspace"
+        before = setup_sha256 = setup_seconds = None
         try:
-            codex_config = PROJECT_LAYOUT["codex"][1]
-            developer_instructions = None
-            if settings["harness"] == "codex" and setup and setup.get("instructions") == codex_config:
-                # The isolated CLI does not load project config for an untrusted workspace.
-                config = _safe_destination(workspace, codex_config)
-                with config.open("rb") as stream:
-                    developer_instructions = tomllib.load(stream).get("developer_instructions")
-                if not isinstance(developer_instructions, str):
-                    raise ValueError(f"Published Codex developer instructions are missing from {codex_config}.")
+            workspace, profile, developer_instructions, setup_sha256 = prepare(
+                trial, inherited_setup, published_setup, setup_inputs)
+            before = snapshot(workspace)
+            setup_seconds = time.monotonic() - started
             row = execute_trial(workspace=workspace, prompt=task["prompt"], profile=profile,
                                 output=trial / "agent", settings=deepcopy(settings),
                                 developer_instructions=developer_instructions)
+            setup_seconds += row.pop("runner_setup_seconds", 0)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            row = {"status": "error", "error": str(error)}
+            row = {"status": "setup_error" if setup_seconds is None else "error", "error": str(error)}
+            if setup_seconds is None:
+                setup_seconds = time.monotonic() - started
+        row.update(final_diff(before, workspace), arm=arm.name)
         row.setdefault("profile", settings.get("profile", "clean"))
         row.setdefault("isolation", "exploratory")
         if sequence is not None:
             row["sequence"] = sequence
-        if selection is not None:
+        if selection is not None and "setup" in metadata:
             row["skill_exposure"] = endpoint_skill_exposure(row, metadata, selection, candidate=skill is not None)
         score_trial(row, task, trial.name, started, workspace, trial / "verifier", python, runtime, grade)
         try:
             row["artifacts"] = inventory(trial / "agent") if (trial / "agent").is_dir() else []
-            row["final_workspace"] = inventory(workspace)
-        except ValueError as error:
+            row["final_workspace"] = inventory(workspace) if workspace.is_dir() else []
+        except (OSError, ValueError) as error:
             row.update(status="artifact_error", error=str(error))
+        record_attempt(row, arm.parent.name, f"{arm.name}/{trial.name}", setup_sha256, setup_seconds)
+        trial.mkdir(parents=True, exist_ok=True)
         write_json(trial / "result.json", row)
         rows.append(row)
         write_json(arm / "results.json", rows)
@@ -467,8 +553,8 @@ def execute_comparison(run, task, settings, skill, skill_inputs, python, runtime
             base, task, settings, None, python, runtime, selection=selection)
 
     def attempt_candidate(repeat, sequence):
-        candidate_attempt(repeat, inherited_setup=base / "setup", published_setup=baseline_meta["published_setup"],
-                          setup_inputs=baseline_meta["setup"]["files"], sequence=sequence)
+        candidate_attempt(repeat, inherited_setup=base / "setup", published_setup=baseline_meta.get("published_setup"),
+                          setup_inputs=baseline_meta.get("setup", {}).get("files"), sequence=sequence)
 
     for repeat in range(settings["repeats"]):
         if saved:
@@ -506,24 +592,6 @@ def load_baseline(path: Path, task, settings):
     return path, metadata, rows
 
 
-def summarize(rows):
-    scored = [r for r in rows if r["status"] in {"passed", "failed", "timeout"}]
-    result = {"completion": {"passed": sum(r["status"] == "passed" for r in scored), "total": len(scored)},
-              "infrastructure_failures": len(rows) - len(scored)}
-    for group in GROUPS:
-        result[group] = {"passed": sum(r["tests"][group]["passed"] for r in rows if r["tests"]),
-                         "total": sum(r["tests"][group]["total"] for r in rows if r["tests"])}
-    local = [r["tests"]["local"] for r in rows if r["tests"] and "local" in r["tests"]]
-    if local:
-        result["local"] = {"passed": sum(score["passed"] for score in local),
-                           "total": sum(score["total"] for score in local)}
-        result["local_coverage"] = sum(score["total"] > 0 for score in local)
-    for key, _ in PERFORMANCE_METRICS:
-        values = [r[key] for r in scored if r.get(key) is not None]
-        result[key] = {"median": median(values) if values else None, "n": len(values)}
-    return result
-
-
 def rate(value):
     return value["passed"] / value["total"] if value["total"] else None
 
@@ -539,21 +607,15 @@ def correctness_metrics(*summaries):
 def compare_results(before, after):
     a, b = summarize(before), summarize(after)
     complete = not a["infrastructure_failures"] and not b["infrastructure_failures"]
-    matching_trials = len(before) == len(after)
-    matching_local = True
-    if "local" in a or "local" in b:
-        def local_totals(rows):
-            return [(row["tests"] or {}).get("local", {}).get("total", 0) for row in rows]
-
-        before_totals = local_totals(before)
-        matching_local = all(before_totals) and before_totals == local_totals(after)
-    matched = complete and matching_trials and matching_local
+    aligned = align_attempts(before, after)
+    matching_checks = aligned is not None and matching_check_coverage(before, aligned)
     ar, br = rate(a["completion"]), rate(b["completion"])
     correctness = correctness_metrics(a, b)
     if all(row.get("grading_groups") == ["f2p"] for rows in (before, after) for row in rows):
         correctness = tuple((key, label) for key, label in correctness if key != "p2p")
     available = all(key in summary and rate(summary[key]) is not None
                     for summary in (a, b) for key, _ in correctness)
+    matched = complete and matching_checks and available
     regressed = [label for key, label in correctness
                  if available and rate(b[key]) < rate(a[key])]
     improved = [label for key, label in correctness
@@ -561,12 +623,12 @@ def compare_results(before, after):
     # Comparable coverage comes first; no correctness gain cancels a regression.
     if not complete:
         decision = "No decision: resolve execution or verifier failures and rerun."
-    elif not matching_trials:
-        decision = "No comparative decision. Rerun with matching trial coverage."
-    elif not matching_local:
-        decision = "No decision. Both setups need matching local check coverage."
     elif not available:
         decision = "No decision. Complete correctness results are required for both setups."
+    elif aligned is None:
+        decision = "No comparative decision. Rerun with matching trial coverage."
+    elif not matching_checks:
+        decision = "No decision. Both setups need matching verifier check coverage."
     elif regressed:
         decision = "Keep the baseline. The candidate regressed " + ", ".join(regressed)
         decision += (" despite improving " + ", ".join(improved) if improved else "") + "."
@@ -638,12 +700,34 @@ def index_provenance(entry, selection):
     return lines
 
 
+def endpoint_attempts(run, directory, label, metadata, rows):
+    attempts = []
+    for row in rows:
+        attempt = public_attempt({**row, "arm": label, "task": row.get("task") or metadata["task"]})
+        trial = attempt.get("trial")
+        if isinstance(trial, str) and trial not in {"", ".", ".."} and Path(trial).name == trial:
+            directory_path = directory / trial
+            paths = {"result": directory_path / "result.json", "inputs": directory_path / "inputs.json",
+                     "agent": directory_path / "agent", "verifier": directory_path / "verifier"}
+            evidence = {key: Path(os.path.relpath(path, run)).as_posix()
+                        for key, path in paths.items() if path.exists()}
+            if evidence:
+                attempt["evidence"] = evidence
+        attempts.append(attempt)
+    return attempts
+
+
 def render_baseline(run: Path, metadata, rows):
-    summary = summarize(rows)
+    attempts = endpoint_attempts(run, run / "baseline", "baseline", metadata, rows)
+    task_perspectives = {metadata["task"]: (metadata.get("task_index") or {}).get("perspectives", ())}
+    measurement = build_report(attempts, comparable=False, task_perspectives=task_perspectives)
+    summary = summarize(attempts)
     settings = metadata["settings"]
     task_fingerprint = fingerprint(metadata["task_inputs"])
-    setup_release = metadata["published_setup"]["release"]
+    setup_release = (metadata.get("published_setup") or {}).get("release")
     lines = ["# Harness Lab measured baseline", "",
+             render_measurements(measurement, attempts), "",
+             "## Results", "",
              f"Measured `{metadata['task']}` with model `{settings['model']}`.", "",
              *baseline_table(summary), "",
              "Timeouts count as incomplete. Infrastructure failures are tracked separately. "
@@ -654,29 +738,27 @@ def render_baseline(run: Path, metadata, rows):
              f"- Reasoning effort `{settings['reasoning_effort']}` and timeout {settings['timeout_seconds']} seconds.",
              f"- Task input fingerprint `{task_fingerprint}`.",
              *index_provenance(metadata.get("task_index"), settings.get("selection")),
-             f"- Published setup `{setup_release}`.",
+             *([f"- Published setup `{setup_release}`."] if setup_release else []),
              f"- Run directory `{run}` contains `baseline/run.json` and `baseline/results.json`.", "",
-             f"## Attempts ({len(rows)})", "",
-             "| Attempt | Outcome | Execution status | Isolation | Evidence relative to run directory |",
-             "|---|---|---|---|---|"]
-    attempts = []
-    for row in rows:
-        trial = Path("baseline") / row["trial"]
-        evidence = {"result": (trial / "result.json").as_posix(), "inputs": (trial / "inputs.json").as_posix()}
-        for directory in ("agent", "verifier"):
-            if (run / trial / directory).is_dir():
-                evidence[directory] = (trial / directory).as_posix()
-        execution_status = row["execution_status"]
-        attempts.append({"trial": row["trial"], "status": row["status"],
-                         "execution_status": execution_status, "isolation": row["isolation"], "evidence": evidence})
-        paths = ", ".join(f"`{path}`" for path in evidence.values())
-        lines.append(f"| {row['trial']} | {row['status']} | {execution_status} | {row['isolation']} | {paths} |")
+             f"## Attempt evidence ({len(rows)})", "",
+             "| Attempt | Execution status | Isolation | Evidence relative to run directory |",
+             "|---|---|---|---|"]
+    for row in attempts:
+        paths = ", ".join(f"`{path}`" for path in row.get("evidence", {}).values()) or "Unavailable"
+        lines.append(f"| {row['trial']} | {row['execution_status']} | {row['isolation']} | {paths} |")
 
     (run / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    report = {"schema": SCHEMA, "task": metadata["task"], "settings": settings,
-              "task_input_fingerprint": task_fingerprint, "published_setup": setup_release,
+    public_settings = dict(settings)
+    if "inference_identity" in public_settings:
+        public_settings["inference_identity"] = {
+            "model_artifact": public_settings["inference_identity"].get("model_artifact"),
+        }
+    report = {"schema": SCHEMA, "task": metadata["task"], "settings": public_settings,
+              "task_input_fingerprint": task_fingerprint,
               "manifest": "baseline/run.json", "results": "baseline/results.json",
-              "baseline": summary, "attempts": attempts}
+              "baseline": summary, "measurement": measurement, "attempts": attempts}
+    if setup_release:
+        report["published_setup"] = setup_release
     if metadata.get("task_index"):
         report["task_index"] = metadata["task_index"]
     write_json(run / "report.json", report)
@@ -685,14 +767,25 @@ def render_baseline(run: Path, metadata, rows):
 def render_report(run: Path, baseline_path: Path, before_meta, before, after_meta, after):
     a, b, matched, decision = compare_results(before, after)
     has_skill = bool(after_meta.get("candidate"))
-    warning = comparison_warning(before, after, change_type="skill") if has_skill else None
-    observed_changes = observed_skill_changes(before, after) if has_skill else []
+    aligned = align_attempts(before, after)
+    warning = None
+    if has_skill or any("isolation" in row or "profile" in row for row in (*before, *after)):
+        warning = comparison_warning(before, aligned if aligned is not None else after,
+                                     change_type="skill" if has_skill else None)
+    observed_changes = observed_skill_changes(before, aligned) if has_skill and aligned is not None else []
     if warning:
-        decision = f"Exploratory results. {warning} Skill attribution and deltas are unavailable."
-    metrics, changes = comparison_table(a, b, matched and not warning)
-    candidate_name = after_meta.get("candidate", {}).get("name", "candidate")
+        decision = f"Exploratory results. {warning} Deltas are unavailable."
+    comparable = matched and not warning
+    metrics, changes = comparison_table(a, b, comparable)
+    attempts = [*endpoint_attempts(run, baseline_path, "baseline", before_meta, before),
+                *endpoint_attempts(run, run / "candidate", "candidate", after_meta, after)]
+    task_perspectives = {after_meta["task"]: (after_meta.get("task_index") or {}).get("perspectives", ())}
+    measurement = build_report(attempts, comparable=comparable, task_perspectives=task_perspectives)
+    candidate_name = (after_meta.get("candidate") or {}).get("name", "candidate")
     baseline_name = (before_meta.get("candidate") or {}).get("name", "published setup")
-    lines = ["# Harness Lab measured comparison", "", decision, "",
+    setup_release = (after_meta.get("published_setup") or {}).get("release")
+    lines = ["# Harness Lab measured comparison", "", render_measurements(measurement, attempts), "",
+             "## Results", "", decision, "",
              f"Task: `{after_meta['task']}`. Candidate: `{candidate_name}`. Model: `{after_meta['settings']['model']}`.", "",
              f"Baseline: `{baseline_name}` at `{baseline_path}`. Coverage: {len(before)} baseline and {len(after)} candidate trials.", "",
              *metrics, "",
@@ -704,7 +797,7 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
               f"- Requested model: `{after_meta['settings']['model'] or 'backend default (see trial provenance)'}`.",
               f"- Task input fingerprint: `{fingerprint(after_meta['task_inputs'])}`.",
               *index_provenance(after_meta.get("task_index"), after_meta["settings"].get("selection")),
-              f"- Published setup: `{after_meta.get('published_setup', {}).get('release', 'see run.json')}`.",
+              *([f"- Published setup: `{setup_release}`."] if setup_release else []),
               f"- Baseline arm manifest: `{baseline_path / 'run.json'}`; candidate arm manifest: `{run / 'candidate/run.json'}`.",
               "- Frozen task, candidate, setup hashes, execution provenance and raw measurements are saved beside this report.", ""]
     for label, metadata in (("Baseline", before_meta), ("Candidate", after_meta)):
@@ -714,12 +807,15 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
     if has_skill:
         lines += ["| Attempt | Baseline profile | Baseline isolation | Baseline discovery | Candidate profile | "
                   "Candidate isolation | Candidate discovery | Observed skill change |", "|---|---|---|---|---|---|---|---|"]
-        for i, (baseline_trial, candidate_trial) in enumerate(zip_longest(before, after, fillvalue={})):
+        public_before, public_after = attempts[:len(before)], attempts[len(before):]
+        aligned_public = align_attempts(public_before, public_after)
+        for i, (baseline_trial, candidate_trial) in enumerate(
+                zip_longest(public_before, aligned_public if aligned_public is not None else public_after, fillvalue={})):
             trial = baseline_trial.get("trial") or candidate_trial.get("trial") or str(i + 1)
             cells = [trial]
             for row in (baseline_trial, candidate_trial):
                 cells.extend([row.get("profile", "unknown"), row.get("isolation", "unknown"),
-                              row.get("skill_exposure", {}).get("status", "unknown")])
+                              row.get("skill_exposure", {}).get("status") or "unknown"])
             cells.append(observed_changes[i] if i < len(observed_changes) else "unverified")
             lines.append("| " + " | ".join(cells) + " |")
         lines += [""]
@@ -727,7 +823,8 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
               "Relative changes are retained without display rounding in `report.json`.", ""]
     (run / "report.md").write_text("\n".join(lines), encoding="utf-8")
     report = {"schema": SCHEMA, "decision": decision, "baseline": str(baseline_path),
-              "before": a, "after": b, "matched_coverage": matched, "relative_changes": changes}
+              "before": a, "after": b, "matched_coverage": matched, "relative_changes": changes,
+              "measurement": measurement, "attempts": attempts}
     if after_meta.get("task_index"):
         report["task_index"] = after_meta["task_index"]
     if "selection" in after_meta["settings"]:
@@ -736,7 +833,7 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
         report["comparison_warning"] = warning
         report["observed_skill_changes"] = observed_changes
         report["skill_exposure"] = {label: [row.get("skill_exposure") for row in rows]
-                                    for label, rows in (("baseline", before), ("candidate", after))}
+                                    for label, rows in (("baseline", public_before), ("candidate", public_after))}
     write_json(run / "report.json", report)
 
 
@@ -866,7 +963,8 @@ def main(argv=None):
                                         "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                                         "grading_sha256": hashlib.sha256(Path(__file__).with_name("grading.py").read_bytes()).hexdigest()},
                     "execution_sha256": fingerprint({name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                                                     for name in ("execution.py", "exposure.py")})})
+                                                     for name in ("execution.py", "exposure.py", "measurement.py",
+                                                                  "codex_telemetry.py")})})
         saved = load_baseline(args.baseline.resolve(), task, settings) if args.baseline else None
         runs = args.work.expanduser().resolve() / "runs"
         runs.mkdir(parents=True, exist_ok=True)

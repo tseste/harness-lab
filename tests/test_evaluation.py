@@ -127,7 +127,7 @@ class EvaluationTests(unittest.TestCase):
     def test_report_does_not_invent_usage_or_claim_timeout_success(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            row = {"status": "timeout", "tests": None, "trial_seconds": 10}
+            row = {"status": "timeout", "task": "serving", "trial": "trial-001", "tests": None, "trial_seconds": 10}
             meta = {"task": "serving", "task_inputs": {}, "settings": {"harness": "codex", "backend": "isolated-codex", "model": "test"}}
             render_report(root, root / "baseline", meta, [row], meta, [row])
             report = json.loads((root / "report.json").read_text())
@@ -148,8 +148,24 @@ class ReportDecisionTests(unittest.TestCase):
             root = Path(temporary)
             meta = {"task": "serving", "task_inputs": {}, "settings": {
                 "harness": "codex", "backend": "isolated-codex", "model": "test"}}
-            render_report(root, root / "baseline", meta, before, meta, after)
+            def identified(rows):
+                return [{"task": "serving", "trial": f"trial-{i:03d}", **row} for i, row in enumerate(rows, 1)]
+
+            render_report(root, root / "baseline", meta, identified(before), meta, identified(after))
             return json.loads((root / "report.json").read_text()), (root / "report.md").read_text()
+
+    def test_missing_repeat_ids_cannot_be_paired_by_position(self):
+        from harness_lab.evaluation import compare_results
+
+        row = self.row(1, tokens=10)
+        self.assertFalse(compare_results([row], [row])[2])
+
+    def test_equal_counts_with_different_trial_ids_suppress_deltas(self):
+        report, markdown = self.report([self.row(1, trial="trial-001", tokens=10)],
+                                       [self.row(2, trial="trial-002", tokens=5)])
+        self.assertFalse(report["matched_coverage"])
+        self.assertIsNone(report["relative_changes"]["tokens"])
+        self.assertNotIn("-50.0%", markdown)
 
     def test_unmatched_trials_show_arm_counts_without_a_comparative_decision(self):
         before = [self.row(0, tokens=10), self.row(3, status="passed", tokens=30)]
@@ -207,7 +223,8 @@ class ReportDecisionTests(unittest.TestCase):
         report, markdown = self.report(before, after)
         self.assertEqual(report["after"]["completion"], {"passed": 0, "total": 2})
         self.assertIn("Correctness tied below full completion", report["decision"])
-        self.assertEqual(report["after"]["tokens"], {"median": 50, "n": 1})
+        self.assertEqual(report["after"]["tokens"]["median"], 50)
+        self.assertEqual(report["after"]["tokens"]["n"], 1)
         self.assertIsNone(report["relative_changes"]["tokens"])
         self.assertIsNone(report["after"]["cost_usd"]["median"])
         self.assertIn("| Median total tokens | 100 (n=2) | 50 (n=1) | N/A |", markdown)

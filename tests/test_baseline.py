@@ -20,7 +20,7 @@ class BaselineTests(unittest.TestCase):
             "local": {"passed": 4, "total": 7}}},
             {"status": "error", "tests": None}]
         table = "\n".join(evaluation.baseline_table(evaluation.summarize(rows)))
-        for text in ("0/1", "1/2", "3/3", "4/7", "Infrastructure failures", "N/A"):
+        for text in ("0/2", "1/2", "3/3", "4/7", "Infrastructure failures", "N/A"):
             self.assertIn(text, table)
         self.assertNotRegex(table.lower(), "candidate|change|delta|comparison")
 
@@ -87,6 +87,9 @@ class EndpointTests(unittest.TestCase):
         self.assertFalse((run / "inputs/skill").exists())
         report = json.loads((run / "report.json").read_text())
         self.assertEqual(report["baseline"]["completion"], {"passed": 1, "total": 1})
+        self.assertEqual(report["measurement"]["arms"]["baseline"]["files_touched"]["total"], 1)
+        self.assertIn("verified completions", (run / "report.md").read_text()[:450].lower())
+        self.assertEqual(report["attempts"][0]["files_touched"], 1)
         attempt, = report["attempts"]
         for path in attempt["evidence"].values():
             self.assertTrue((run / path).exists(), path)
@@ -104,6 +107,9 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(self.observed, [False, False, True])
         comparison = json.loads((paired / "report.json").read_text())
         self.assertEqual(comparison["before"]["completion"], comparison["after"]["completion"])
+        self.assertEqual(len(comparison["attempts"]), 2)
+        self.assertIn("verified completions", (paired / "report.md").read_text()[:450].lower())
+        self.assertIsNone(comparison["measurement"]["paired"])
         for arm in (run / "baseline", paired / "baseline", paired / "candidate"):
             row, = json.loads((arm / "results.json").read_text())
             self.assertEqual(row, json.loads((arm / "trial-001/result.json").read_text()))
@@ -150,13 +156,54 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(row["skill_exposure"]["matches"][0]["sha256"], digest)
         report = json.loads((run / "report.json").read_text())
         self.assertNotIn("exploratory", report["decision"].lower())
+        self.assertTrue(report["measurement"]["paired"]["matched"])
+        self.assertEqual(report["measurement"]["paired"]["files_touched"]["median"], 0)
+        self.assertNotEqual(*[row["setup_sha256"] for row in report["attempts"]])
+
+    def test_prepared_diff_and_failed_check_evidence(self):
+        def incomplete(**kwargs):
+            kwargs["output"].mkdir()
+            (kwargs["workspace"] / "notes.txt").write_text("private answer")
+            return {"status": "completed", "agent_seconds": 1.5, "input_tokens": 25,
+                    "cached_input_tokens": 10, "output_tokens": 3, "tool_calls": 3, "agent_turns": 2}
+
+        self.solve = incomplete
+        run = self.evaluate("incomplete", "--skill", str(self.skill))
+        for arm in ("baseline", "candidate"):
+            row, = json.loads((run / arm / "results.json").read_text())
+            self.assertEqual(row["files_touched"], 1)
+            self.assertEqual(row["lines_added"], 1)
+            self.assertEqual(row["lines_deleted"], 0)
+            self.assertEqual(row["tokens"], 28)
+            self.assertTrue(row["failed_checks"])
+            self.assertNotIn("private answer", json.dumps(row["failed_checks"]))
+            self.assertGreaterEqual(row["setup_seconds"], 0)
+            self.assertGreater(row["grading_seconds"], 0)
+            for key in ("run_id", "attempt_id", "setup_sha256", "coverage", "trace"):
+                self.assertIn(key, row)
+
+    def test_setup_failure_preserves_assignments(self):
+        with patch("harness_lab.evaluation.materialize_trial", side_effect=OSError("private detail")):
+            run = self.evaluate("setup-error", "--repeats", "2", exit_code=2)
+        report = json.loads((run / "report.json").read_text())
+        self.assertEqual(len(report["attempts"]), 2)
+        self.assertEqual(report["baseline"]["completion"], {"passed": 0, "total": 2})
+        self.assertEqual(report["baseline"]["infrastructure_failures"], 2)
+        self.assertNotIn("private detail", json.dumps(report))
+        for row in report["attempts"]:
+            self.assertIsNone(row["agent_seconds"])
+            self.assertIsNone(row["files_touched"])
+            for path in row["evidence"].values():
+                self.assertTrue((run / path).exists())
 
     def test_infrastructure_error_still_writes_a_baseline(self):
         self.solve = lambda **kwargs: {"status": "error", "error": "fixture unavailable"}
         run = self.evaluate("error", exit_code=2)
         report = json.loads((run / "report.json").read_text())
         self.assertEqual(report["baseline"]["infrastructure_failures"], 1)
-        self.assertEqual(report["baseline"]["completion"]["total"], 0)
+        self.assertNotIn("fixture unavailable", json.dumps(report))
+        self.assertEqual(report["measurement"]["arms"]["baseline"]["infrastructure_failures"], 1)
+        self.assertEqual(report["baseline"]["completion"]["total"], 1)
 
     def test_timeout_remains_incomplete_even_with_passing_checks(self):
         solve = self.solve

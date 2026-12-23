@@ -1,5 +1,9 @@
 # Harness Lab comparison
 
+$measurements
+
+## Provenance
+
 $context
 
 ## Declared change
