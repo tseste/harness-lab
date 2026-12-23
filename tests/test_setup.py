@@ -290,7 +290,7 @@ class SetupTests(unittest.TestCase):
                 from harness_lab.setup import _atomic_write
 
                 def interrupt(path, content):
-                    if path == receipt and b"v9.9.9" in content:
+                    if path.name == "setup.json" and path.samefile(receipt) and b"v9.9.9" in content:
                         raise OSError("receipt write failed")
                     return _atomic_write(path, content)
 
