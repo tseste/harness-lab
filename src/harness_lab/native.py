@@ -191,9 +191,9 @@ def execute(codex, workspace, prompt, overrides, timeout, events, *, env=None):
     return row
 
 
-def grade_native(workspace, verifier, output, python, runtime, *, mode, local_checks=None):
+def grade_native(workspace, verifier, output, python, runtime, *, mode, local_checks=None, groups=GROUPS):
     if mode != "data-only":
-        return grade(workspace, verifier, output, python, runtime, mode=mode, local_checks=local_checks)
+        return grade(workspace, verifier, output, python, runtime, mode=mode, local_checks=local_checks, groups=groups)
     # Data-only verifiers run as trusted tests with agent files excluded from imports.
     inventory(workspace)
     output.mkdir()
@@ -201,6 +201,9 @@ def grade_native(workspace, verifier, output, python, runtime, *, mode, local_ch
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     scores = {}
     for group in GROUPS:
+        if group not in groups:
+            scores[group] = {"passed": 0, "total": 0}
+            continue
         report, log = output / f"{group}.xml", output / f"{group}.log"
         test_file = verifier / f"test_{group}.py"
         command = [str(python), "-I", "-B", "-m", "pytest", "-q", "-c", os.devnull,
@@ -297,11 +300,13 @@ def problem_results(baseline, candidate, comparison, heading):
                       observation_report(baseline, candidate, heading + "#")])
 
 
-def suite_decision(comparisons):
+def suite_decision(comparisons, *, task_groups=None):
     regressed = []
     improved = []
+    task_groups = task_groups or {}
     for name, (before, after, matched, _) in comparisons:
-        keys = [key for key, _ in correctness_metrics(before, after)]
+        omitted = set(GROUPS) - set(task_groups.get(name, GROUPS))
+        keys = [key for key, _ in correctness_metrics(before, after) if key not in omitted]
         if not matched or any(rate(arm[key]) is None for arm in (before, after) for key in keys):
             return "No suite decision. Every problem needs comparable correctness results."
         if any(rate(after[key]) < rate(before[key]) for key in keys):
@@ -317,43 +322,102 @@ def suite_decision(comparisons):
     return "Correctness tied below full completion. Review the incomplete problems before adoption."
 
 
+def task_identity(task):
+    if entry := task.get("index"):
+        return (f"Benchmark `{entry['benchmark']}` · Release coverage `{entry['coverage']}` · "
+                f"Revision `{entry['revision']}` · Original task `{entry['original_id']}` · Source `{entry['source']}`")
+    return None
+
+
 def problem_heading(task):
     provenance = task["provenance"]
     lines = [f"## {task['name']}", "", f"Task inputs SHA-256 `{fingerprint(task['inputs'])}`."]
-    if provenance:
+    if provenance and all(provenance.get(key) for key in ("repository", "revision", "upstream_path")):
         url = f"{provenance['repository']}/tree/{provenance['revision']}/{provenance['upstream_path']}"
         lines[-1] += f" [Pinned upstream problem]({url})"
+    if identity := task_identity(task):
+        lines += ["", identity]
     return "\n".join(lines)
 
 
-def write_baseline_report(destination, settings, context, results, suite):
-    if suite is None:
-        (task, rows), = results
-        context.insert(0, f"- Task `{task['name']}` (SHA-256 `{fingerprint(task['inputs'])}`)")
+def selection_context(settings, results):
+    plan = settings.get("selection")
+    lines = []
+    if len(results) == 1:
+        (task, _), = results
+        lines.append(f"- Task `{task['name']}` (SHA-256 `{fingerprint(task['inputs'])}`)")
+        if identity := task_identity(task):
+            lines.append(f"- {identity}")
+    if plan:
+        if len(results) > 1 and (benchmark := plan["benchmark"]):
+            lines.append(f"- Benchmark `{benchmark}`")
+        if tags := plan["perspectives"]:
+            lines.append("- Perspectives " + ", ".join(f"`{tag}`" for tag in tags))
+        if any(task.get("index") for task, _ in results):
+            coverage = "subset" if plan["subset"] else "complete release"
+            lines.append(f"- Coverage `{coverage}` · Problems `{len(results)}` · Distinct families `{plan['families']}`")
+        lines.append(f"- Repeats per problem per arm `{plan['repeats']}` · Assigned attempts `{plan['attempts']}`")
+    return lines
+
+
+def suite_results(results, comparisons=None, *, notes=NOTES):
+    groups = {}
+    for index, (task, rows) in enumerate(results):
+        entry = task.get("index") or {}
+        key = (entry.get("benchmark"), entry.get("revision"), entry.get("scoring"))
+        matched = comparisons is not None and comparisons[index][1][2]
+        groups.setdefault(key, []).append((rows, matched))
+    mixed = len(groups) > 1
+    arms = ("baseline", "candidate") if comparisons is not None else ("baseline",)
+    completions = ["| Source | " + " | ".join(arm.title() for arm in arms) + " |",
+                   "| --- |" + " ---: |" * len(arms)]
+    sections = []
+    for (benchmark, _, scoring), problems in groups.items():
+        rows_by_arm = {arm: [row for rows, _ in problems for row in rows[arm]] for arm in arms}
+        baseline = summarize(rows_by_arm["baseline"])
+        if comparisons is None:
+            metrics = baseline_table(baseline)
+        else:
+            metrics, _ = comparison_table(baseline, summarize(rows_by_arm["candidate"]),
+                                           all(matched for _, matched in problems))
+        heading = f"## {benchmark} results" if mixed else "## Suite results"
+        sections.append(heading)
+        if scoring:
+            sections.append(scoring)
+        sections.append("\n".join(metrics))
+        if mixed:
+            counts = [f"{sum(row['status'] == 'passed' for row in rows)}/{len(rows)}"
+                      for rows in rows_by_arm.values()]
+            completions.append(f"| `{benchmark}` | " + " | ".join(counts) + " |")
+    if mixed:
+        return ["## Completion by source", "Verified completions out of assigned attempts.",
+                "\n".join(completions), *sections, notes]
+    return [*sections, f"Check counts and median usage are pooled across all problems. {notes}"]
+
+
+def write_baseline_report(destination, context, results):
+    if len(results) == 1:
+        (_, rows), = results
         sections = [problem_results(rows["baseline"], None, None, "##"), NOTES]
     else:
-        work, perspective = suite
-        context.insert(0, f"- Task `{work}` · Perspective `{perspective}` · "
-                          f"{len(results)} problems, {settings['repeats']} repeats per problem")
-        baseline = [row for _, rows in results for row in rows["baseline"]]
-        sections = ["## Suite results", "\n".join(baseline_table(summarize(baseline))),
-                    f"Check counts and median usage are pooled across all problems. {NOTES}"]
+        sections = suite_results(results)
         for task, rows in results:
             sections += [problem_heading(task), problem_results(rows["baseline"], None, None, "###")]
     destination.write_text("\n\n".join(["# Harness Lab baseline measurement", "\n".join(context), *sections]) + "\n",
                            encoding="utf-8")
 
 
-def write_report(destination, settings, change, results, records, *, suite, change_type=None):
+def write_report(destination, settings, change, results, records, *, change_type=None):
     isolation = ", ".join(sorted({row["isolation"] for _, arms in results for rows in arms.values() for row in rows}))
-    context = [f"- Codex `{settings['agent_version']}` with model `{settings['model']}`",
+    context = [*selection_context(settings, results),
+               f"- Codex `{settings['agent_version']}` with model `{settings['model']}`",
                f"- Reasoning effort `{settings['reasoning_effort']}` and timeout `{settings['timeout_seconds']} s`",
                f"- Profile `{settings['profile']}` · Attempt isolation `{isolation}`",
                f"- Attempt records `{records.name}`"]
     if change is None:
         if isolation != "verified":
             context.append("- Exploratory measurement")
-        write_baseline_report(destination, settings, context, results, suite)
+        write_baseline_report(destination, context, results)
         return None
     warnings = {warning for _, rows in results if (
         warning := comparison_warning(rows["baseline"], rows["candidate"], change_type=change_type)
@@ -364,23 +428,15 @@ def write_report(destination, settings, change, results, records, *, suite, chan
         before, after, matched, decision = compare_results(rows["baseline"], rows["candidate"])
         comparisons.append((task["name"], (before, after, matched and not exploratory, decision)))
     notes = NOTES if exploratory else f"{NOTES} Comparative metrics require matching trial coverage."
-    if suite is None:
-        (task, rows), = results
+    if len(results) == 1:
+        (_, rows), = results
         comparison = comparisons[0][1]
         decision = comparison[3]
-        context.insert(0, f"- Task `{task['name']}` (SHA-256 `{fingerprint(task['inputs'])}`)")
         sections = [problem_results(rows["baseline"], rows["candidate"], comparison, "##"), notes]
     else:
-        work, perspective = suite
-        context.insert(0, f"- Task `{work}` · Perspective `{perspective}` · "
-                          f"{len(results)} problems, {settings['repeats']} repeats per arm per problem")
-        baseline = [row for _, rows in results for row in rows["baseline"]]
-        candidate = [row for _, rows in results for row in rows["candidate"]]
-        before, after, _, _ = compare_results(baseline, candidate)
-        metrics, _ = comparison_table(before, after, all(comparison[2] for _, comparison in comparisons))
-        decision = suite_decision(comparisons)
-        sections = ["## Suite results", "\n".join(metrics),
-                    f"Check counts and median usage are pooled across all problems. {notes}"]
+        task_groups = {task["name"]: task["grading"].get("groups", GROUPS) for task, _ in results}
+        decision = suite_decision(comparisons, task_groups=task_groups)
+        sections = suite_results(results, comparisons, notes=notes)
         for (task, rows), (_, comparison) in zip(results, comparisons):
             sections.append(problem_heading(task))
             if not exploratory:
@@ -442,7 +498,7 @@ def prepare_instructions(source, assets, context, destination):
     return (target, snapshot, hashlib.sha256(inputs["candidate"]).hexdigest()), inputs, "\n".join(lines)
 
 
-def run(tasks, settings, source, binary, python, runtime, destination, *, change_type, suite=None):
+def run(tasks, settings, source, binary, python, runtime, destination, *, change_type):
     if any(task["grading"]["mode"] != "data-only" for task in tasks) and not shutil.which("bwrap"):
         raise ValueError("This task's code verifier requires Linux bubblewrap. Use release-verification for data-only grading.")
     driver = Path(__file__)
@@ -521,7 +577,7 @@ def run(tasks, settings, source, binary, python, runtime, destination, *, change
                     attempts.append(row)
             results.append((task, rows))
         records = write_attempt_records(destination, settings, change_record, results, attempts)
-        decision = write_report(destination, settings, change, results, records, suite=suite, change_type=change_type)
+        decision = write_report(destination, settings, change, results, records, change_type=change_type)
     print(f"Report: {destination}", flush=True)
     print(f"Attempt records: {records}", flush=True)
     if decision is not None:

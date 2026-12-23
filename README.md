@@ -94,7 +94,7 @@ harness-lab eval --harness codex --task release-verification \
 
 The runner prints the Markdown report path and the path to the adjacent `<report>.attempts.json` records. Use `--output FILE` to choose where to save the report. [Benchmark guide](benchmarks/README.md) · [Report template](src/harness_lab/report-template.md)
 
-Use `--task implement --perspective ml` for the three-problem Oracle MLOps-Bench suite. A comparison with three repeats runs nine baseline and nine candidate attempts. Grading the suite requires Linux and bubblewrap.
+Select a pinned release with `--benchmark ID` or tasks across sources with `--perspective TAG`. Add `--dry-run` to preview the selection and attempt count. [Benchmark selection](benchmarks/README.md#select-tasks)
 
 To test a full replacement of the project’s `AGENTS.md`, use `--change instructions ./candidate.md`. This uses a temporary file mount on Linux with bubblewrap. The report shows the file diff and whether the rendered instructions contained the selected text.
 

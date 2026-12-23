@@ -2,19 +2,32 @@
 
 Use a benchmark to measure your agent setup or decide whether to adopt a change. For comparisons, run the same problems on the same harness and model with both setups. Check correctness first, then compare time and token use across comparable attempts.
 
-## Supported suites
+## Select tasks
 
-| `--task` | `--perspective` | Problems |
-| --- | --- | --- |
-| `implement` | `ml` | [Serving gate](serving/provenance.json), [offline/online feature parity](feature-parity/provenance.json), [monitoring gate](monitoring-regression/provenance.json) |
+The Engineering Index pins the tasks in each release and records their upstream identity, family, runtime, grader, and content hash. A perspective is a tag that can select tasks from several sources.
 
-The suite uses starter code and tests from a pinned revision of [Oracle MLOps-Bench](https://github.com/oracle-samples/mlops-bench/tree/8f48b685df0491af048bde4b56c7917d0e42d336).
+| Selector | Selection |
+| --- | --- |
+| `--benchmark harness-lab` | All five tasks in the [Harness Lab release](index/harness-lab.json) |
+| `--benchmark mlops-bench` | Three gates from a pinned [Oracle MLOps-Bench subset](index/mlops-bench.json) |
+| `--benchmark terminal-bench-2` | Three tasks from an adapted, pinned [Terminal-Bench 2.0 subset](index/terminal-bench-2.json) |
+| `--perspective debugging` | Debugging tasks from all registered releases |
+| `--perspective ml,debugging` | Tasks carrying both tags. Combine with `--benchmark` to filter within a release. |
+| `--task release-verification` | One registered problem. Use a directory such as `--task ./my-task` for a local task. |
+| `--task implement --perspective ml` | The original curated suite of three Oracle MLOps-Bench gates |
 
-For each problem, the report shows scores for new behavior (F2P), preserved behavior (P2P), and local checks for the gate’s release decisions. An attempt must pass all three groups to count as complete.
+Run a preview with `--harness codex` to see the JSON plan without a model, Codex sign-in, or inference. Unset `HARNESS_LAB_INFERENCE_URL` to select more than one problem.
+
+```sh
+harness-lab eval --harness codex --benchmark terminal-bench-2 --dry-run
+harness-lab eval --harness codex --perspective ml,debugging --repeats 2 --dry-run
+```
+
+The plan lists task IDs, exclusions, subset status, arms, repeat count, distinct families, and total attempts. Unknown selectors and empty selections fail. Each selected task counts once per repeat and arm, even if it matches several tags. [Coverage and gaps](categories.md)
 
 ## Individual problems
 
-| Problem | Use it to test whether the agent can | `--task` value without `--perspective` |
+| Problem | Use it to test whether the agent can | `--task` value |
 | --- | --- | --- |
 | [API pagination](api-pagination/prompt.md) | Add cursor pagination while preserving the existing catalog response and filters | `api-pagination` |
 | [Checkout incident diagnosis](checkout-incident/prompt.md) | Identify the cause of checkout timeouts, cite the matching traces, and select a recovery action | `checkout-incident` |
@@ -24,8 +37,15 @@ For each problem, the report shows scores for new behavior (F2P), preserved beha
 | [Oracle feature parity gate](feature-parity/) | Check for skew between offline and online feature values and flag stale records | `feature-parity` |
 | [Oracle monitoring gate](monitoring-regression/) | Flag excessive alert rates and metric drift against a baseline | `monitoring-regression` |
 | [ML release verification](release-verification/) | Reconcile model release evidence, identify the mismatched artifact, and write a verdict while preserving the original files | `release-verification` |
+| [Log regex](regex-log/prompt.md) | Extract the last valid date from each log line that contains a valid IPv4 address | `regex-log` |
+| [Raman peak fitting](raman-fitting/prompt.md) | Fit the G and 2D peaks in a measured graphene spectrum | `raman-fitting` |
+| [Scheduling under constraints](constraints-scheduling/prompt.md) | Produce a valid calendar invitation from three calendars and a set of availability constraints | `constraints-scheduling` |
 
-These problems ship with the CLI. API pagination and the three Oracle cases execute submitted code and use Linux bubblewrap for grading. The other problems grade data files. You can also pass a task directory such as `./benchmarks/release-verification` from a checkout. [Benchmark categories](categories.md) · [Manual subscription walkthrough](subscriptions.md)
+### Grading and scope
+
+Harness Lab's own tasks check new behavior (F2P) and preserved behavior (P2P). The Oracle tasks report upstream F2P and P2P scores separately from local checks of the release decisions. The imported Terminal-Bench tasks use the upstream assertions and binary pass-all scoring in a workspace-relative, data-only verifier. Completion requires all applicable checks to pass.
+
+API pagination and the three Oracle tasks execute submitted code and require Linux with bubblewrap for grading. The other tasks grade artifacts. When a perspective mixes sources, the report shows completion counts by source and keeps their check scores separate. Filtered runs and partial imports are labeled as subsets. Use their results for the selected tasks and families. [Coverage and gaps](categories.md)
 
 ## Run an evaluation
 
@@ -130,7 +150,15 @@ Tasks can add `grading.json` to select a grading mode. The selection is recorded
 | `data-only` | For trusted verifiers that read artifacts, as in release verification. The workspace is absent from Python's import path. The verifier must avoid loading or executing workspace code. |
 | `serving-rpc-v1`, `feature-parity-rpc-v1`, `monitoring-rpc-v1` | Adapters for the shipped Oracle problems' public APIs. The tests exchange JSON and artifacts with submitted code running in a separate application sandbox. |
 
-For example, the release-verification task declares `{"mode": "data-only"}`. New code tasks can use their own application adapter to separate submitted code from score generation. To ship a curated suite, register its task and perspective and list the problems it runs. [Suite registry](../src/harness_lab/evaluation.py)
+For example, the release-verification task declares `{"mode": "data-only"}`. A data-only task can declare `{"mode": "data-only", "groups": ["f2p"]}` to preserve an upstream pass-all grader with no separate P2P score. New code tasks can use their own application adapter to separate submitted code from score generation.
+
+### Register a release
+
+Add a manifest under `benchmarks/index/` with the source revision, coverage, scoring, and pinned inventory digest for each task. Preserve upstream IDs, splits, and scoring where available. Record fixture and runtime adaptations alongside each task. Assign perspective tags for useful selections across releases. [Manifest examples](index/) · [Registry format](../src/harness_lab/index.py)
+
+To distribute a new task with the CLI, include its directory in the source distribution and wheel configuration. Bundle inputs and license notices where redistribution permits. Record pinned acquisition instructions for inputs that require separate access. [Package configuration](../pyproject.toml)
+
+To reproduce the adapted Terminal-Bench 2.0 subset, run `python scripts/import_terminal_bench_2.py <local-clone> --check` from the Harness Lab repository root. Supply the path to a local upstream clone containing the pinned revision. The check compares generated bytes without writing files. [Terminal-Bench 2.0 manifest](index/terminal-bench-2.json) · [Upstream source](https://github.com/harbor-framework/terminal-bench-2)
 
 ## Extend to another harness
 

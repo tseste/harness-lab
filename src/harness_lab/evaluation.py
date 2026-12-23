@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from .exposure import comparison_warning, observed_skill_changes, skill_name
 from .grading import GROUP_TIMEOUT_SECONDS, ORACLE_APIS, TRUSTED_OVERHEAD_SECONDS
+from .index import CURATED_TASK, load_registry, select, selection_plan
 from .setup_layout import PROJECT_LAYOUT
 
 SCHEMA = 1
@@ -41,9 +42,6 @@ IDENTITY_KEYS = ("harness", "model", "reasoning_effort", "backend", "profile", "
                  "agent_binary_sha256", "inference_identity", "grader_identity", "execution_sha256")
 SOURCE_DATA = Path(__file__).resolve().parents[2] / "benchmarks"
 DATA = SOURCE_DATA if SOURCE_DATA.is_dir() else Path(__file__).parent / "data" / "benchmarks"
-NAMED_TASKS = {"api-pagination", "checkout-incident", "feature-parity", "monitoring-regression",
-               "network-segmentation", "release-verification", "serving", "training-data-quality"}
-SUITES = {("implement", "ml"): ("serving", "feature-parity", "monitoring-regression")}
 IGNORED = {"__pycache__", ".pytest_cache", ".git"}
 
 
@@ -86,47 +84,78 @@ def copy_input(source: Path, destination: Path, *, expected=None):
     return expected
 
 
-def task_source(value: str):
-    named_task = value in NAMED_TASKS
-    source = DATA / value if named_task else Path(value).expanduser().resolve()
+def verify_task_pin(source, entry):
+    if source.is_symlink():
+        raise ValueError(f"Pinned task source is a link: {entry['id']}")
+    digest = fingerprint({file["path"]: file["sha256"] for file in inventory(source)})
+    if digest != entry["sha256"]:
+        raise ValueError(f"Pinned task content changed: {entry['id']}")
+
+
+def task_source(value: str, *, registry=None):
+    if registry is None:
+        registry = load_registry(DATA / "index")
+    entry = registry.get(value)
+    source = DATA / value if entry else Path(value).expanduser().resolve()
     if not source.is_dir():
         raise ValueError(f"Unknown task or missing task directory: {value}")
+    if entry:
+        verify_task_pin(source, entry)
+    grading = read_json(source / "grading.json") if (source / "grading.json").is_file() else {"mode": "pytest"}
+    modes = ("pytest", "data-only", *ORACLE_APIS)
+    if grading == {"mode": "data-only", "groups": ["f2p"]}:
+        groups = ("f2p",)
+    elif grading in ({"mode": mode} for mode in modes):
+        groups = GROUPS
+    else:
+        raise ValueError("grading.json must select one of these modes: " + ", ".join(modes)
+                         + ". Data-only tasks may explicitly declare only the F2P group.")
     # Built-in Oracle inputs retain their original upstream layout and bytes.
     builtin = (source / "problem.json").is_file() and (source / "repo").is_dir()
     workspace = source / ("repo" if builtin else "workspace")
     verifier = source / ("tests" if builtin else "verifier")
-    if not workspace.is_dir() or not all((verifier / f"test_{g}.py").is_file() for g in GROUPS):
-        raise ValueError("A task needs workspace/ and verifier/test_f2p.py + test_p2p.py")
+    if not workspace.is_dir() or not all((verifier / f"test_{g}.py").is_file() for g in groups):
+        required = ", ".join(f"{verifier.name}/test_{group}.py" for group in groups)
+        raise ValueError(f"A task needs {workspace.name}/ and {required}")
+    original_id = None
     if builtin:
+        problem = read_json(source / "problem.json")
+        original_id = problem.get("instance_id")
         prompt = "Implement this specification in the current repository.\n\n```json\n" + json.dumps(
-            read_json(source / "problem.json")["problem"], indent=2) + "\n```\n"
+            problem["problem"], indent=2) + "\n```\n"
     else:
         prompt = (source / "prompt.md").read_text(encoding="utf-8")
-    grading = read_json(source / "grading.json") if (source / "grading.json").is_file() else {"mode": "pytest"}
-    modes = ("pytest", "data-only", *ORACLE_APIS)
-    if grading not in ({"mode": mode} for mode in modes):
-        raise ValueError("grading.json must select one of these modes: " + ", ".join(modes))
     inputs = {"prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
               "workspace": inventory(workspace), "verifier": inventory(verifier), "grading": grading}
     local_checks = LOCAL_CHECKS.get(grading["mode"])
     if local_checks is not None:
         inputs["local_checks_sha256"] = hashlib.sha256(local_checks.read_bytes()).hexdigest()
     provenance = read_json(source / "provenance.json") if (source / "provenance.json").is_file() else None
-    if builtin and provenance:
-        for entry in provenance["files"]:
-            if hashlib.sha256((source / entry["path"]).read_bytes()).hexdigest() != entry["sha256"]:
-                raise ValueError(f"Pinned benchmark file changed: {entry['path']}")
-    return {"name": value if named_task else source.name, "source": source,
+    if provenance and (builtin or entry):
+        for file in provenance["files"]:
+            if hashlib.sha256((source / file["path"]).read_bytes()).hexdigest() != file["sha256"]:
+                raise ValueError(f"Pinned benchmark file changed: {file['path']}")
+    if entry:
+        provenance_fields = provenance or {}
+        for field, observed in (("grader", grading["mode"]), ("original_id", original_id),
+                                ("original_id", provenance_fields.get("original_id")),
+                                ("source", provenance_fields.get("repository")),
+                                ("revision", provenance_fields.get("revision"))):
+            if observed is not None and observed != entry[field]:
+                raise ValueError(f"Pinned task {field} differs from its manifest: {value}")
+    return {"name": value if entry else source.name, "source": source,
             "workspace": workspace, "verifier": verifier, "prompt": prompt,
             "inputs": inputs, "provenance": provenance, "grading": grading,
-            "local_checks": local_checks}
+            "local_checks": local_checks, "index": entry}
 
 
 def freeze_task(task, destination: Path, *, preserve_source=False):
     if preserve_source:
         # Preserve the endpoint artifact layout and upstream benchmark provenance.
         copy_input(task["source"], destination)
-        frozen = task_source(str(destination))
+        if task.get("index"):
+            verify_task_pin(destination, task["index"])
+        frozen = task_source(str(destination), registry={})
         if frozen["inputs"] != task["inputs"] or frozen["provenance"] != task["provenance"]:
             raise ValueError("Declared task inputs changed while freezing the task")
         workspace, verifier = frozen["workspace"], frozen["verifier"]
@@ -213,7 +242,7 @@ def verifier_score(group, test_file, report, returncode, log):
 
 
 def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, *, mode="pytest",
-          local_checks: Path | None = None):
+          local_checks: Path | None = None, groups=GROUPS):
     """Run the frozen verifier only after the agent has exited, without networking."""
     from .execution import sandbox_command
     output.mkdir()
@@ -225,7 +254,7 @@ def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, 
     mounts = {"/tests": verifier, "/opt/harness-python": Path(runtime["base_prefix"]),
               "/opt/harness-grader": Path(runtime["prefix"]),
               "/driver/grading.py": Path(__file__).with_name("grading.py")}
-    checks = [(group, verifier / f"test_{group}.py", f"/tests/test_{group}.py") for group in GROUPS]
+    checks = [(group, verifier / f"test_{group}.py", f"/tests/test_{group}.py") for group in groups]
     if local_checks is None:
         local_checks = LOCAL_CHECKS.get(mode)
     if local_checks is not None:
@@ -244,7 +273,7 @@ def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, 
     prefix = sandbox_command(workspace=workspace if mode == "pytest" else trusted_workspace, profile=profile,
                              readonly_mounts=mounts, writable_mounts={"/logs": output})
     prefix += ["--ro-bind", prefix[0], "/driver/bwrap"]
-    scores = {}
+    scores = {group: {"passed": 0, "total": 0} for group in GROUPS if group not in groups}
     for group, test_file, mounted_test in checks:
         report = output / f"{group}.xml"
         command = [*prefix, str(Path("/opt/harness-python") / executable), "-I", "-S",
@@ -262,11 +291,15 @@ def grade(workspace: Path, verifier: Path, output: Path, python: Path, runtime, 
 
 def score_trial(row, task, trial, started, workspace, output, python, runtime, grader):
     row.update(task=task["name"], trial=trial, tests=None, execution_status=row["status"])
+    groups = task["grading"].get("groups")
+    options = {}
+    if groups is not None:
+        row["grading_groups"] = groups
+        options["groups"] = tuple(groups)
     if row["status"] in {"completed", "timeout"}:
         try:
             if inventory(task["verifier"]) != task["inputs"]["verifier"]:
                 raise ValueError("Verifier changed after the task was loaded")
-            options = {}
             local_checks = task.get("local_checks")
             if local_checks is not None:
                 if hashlib.sha256(local_checks.read_bytes()).hexdigest() != task["inputs"]["local_checks_sha256"]:
@@ -328,6 +361,8 @@ def prepare_endpoint_arm(arm, task, settings, skill, python, runtime, *, selecti
                 "candidate": {"name": skill.name, "files": skill_inputs,
                               "skill_name": selection[0], "skill_sha256": selection[1]} if skill else None,
                 "created_at": datetime.now(timezone.utc).isoformat()}
+    if task.get("index"):
+        metadata["task_index"] = task["index"]
     write_json(arm / "run.json", metadata)
     original = {entry["path"]: entry for entry in task["inputs"]["workspace"]}
 
@@ -511,6 +546,8 @@ def compare_results(before, after):
     matched = complete and matching_trials and matching_local
     ar, br = rate(a["completion"]), rate(b["completion"])
     correctness = correctness_metrics(a, b)
+    if all(row.get("grading_groups") == ["f2p"] for rows in (before, after) for row in rows):
+        correctness = tuple((key, label) for key, label in correctness if key != "p2p")
     available = all(key in summary and rate(summary[key]) is not None
                     for summary in (a, b) for key, _ in correctness)
     regressed = [label for key, label in correctness
@@ -586,6 +623,17 @@ def baseline_table(summary):
     return lines
 
 
+def index_provenance(entry, selection):
+    if not entry:
+        return []
+    lines = [f"- Engineering Index benchmark `{entry['benchmark']}` ({entry['coverage']} release).",
+             f"- Original task `{entry['original_id']}` from `{entry['source']}` at `{entry['revision']}`.",
+             f"- Scoring. {entry['scoring']}"]
+    if selection and selection["subset"]:
+        lines.append("- Selection coverage is a subset.")
+    return lines
+
+
 def render_baseline(run: Path, metadata, rows):
     summary = summarize(rows)
     settings = metadata["settings"]
@@ -601,6 +649,7 @@ def render_baseline(run: Path, metadata, rows):
              f"- Profile `{settings['profile']}`.",
              f"- Reasoning effort `{settings['reasoning_effort']}` and timeout {settings['timeout_seconds']} seconds.",
              f"- Task input fingerprint `{task_fingerprint}`.",
+             *index_provenance(metadata.get("task_index"), settings.get("selection")),
              f"- Published setup `{setup_release}`.",
              f"- Run directory `{run}` contains `baseline/run.json` and `baseline/results.json`.", "",
              f"## Attempts ({len(rows)})", "",
@@ -620,10 +669,13 @@ def render_baseline(run: Path, metadata, rows):
         lines.append(f"| {row['trial']} | {row['status']} | {execution_status} | {row['isolation']} | {paths} |")
 
     (run / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    write_json(run / "report.json", {"schema": SCHEMA, "task": metadata["task"], "settings": settings,
-                                     "task_input_fingerprint": task_fingerprint, "published_setup": setup_release,
-                                     "manifest": "baseline/run.json", "results": "baseline/results.json",
-                                     "baseline": summary, "attempts": attempts})
+    report = {"schema": SCHEMA, "task": metadata["task"], "settings": settings,
+              "task_input_fingerprint": task_fingerprint, "published_setup": setup_release,
+              "manifest": "baseline/run.json", "results": "baseline/results.json",
+              "baseline": summary, "attempts": attempts}
+    if metadata.get("task_index"):
+        report["task_index"] = metadata["task_index"]
+    write_json(run / "report.json", report)
 
 
 def render_report(run: Path, baseline_path: Path, before_meta, before, after_meta, after):
@@ -647,6 +699,7 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
               "## Provenance", "", f"- Harness: `{after_meta['settings']['harness']}`; backend: `{after_meta['settings']['backend']}`.",
               f"- Requested model: `{after_meta['settings']['model'] or 'backend default (see trial provenance)'}`.",
               f"- Task input fingerprint: `{fingerprint(after_meta['task_inputs'])}`.",
+              *index_provenance(after_meta.get("task_index"), after_meta["settings"].get("selection")),
               f"- Published setup: `{after_meta.get('published_setup', {}).get('release', 'see run.json')}`.",
               f"- Baseline arm manifest: `{baseline_path / 'run.json'}`; candidate arm manifest: `{run / 'candidate/run.json'}`.",
               "- Frozen task, candidate, setup hashes, execution provenance and raw measurements are saved beside this report.", ""]
@@ -671,6 +724,10 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
     (run / "report.md").write_text("\n".join(lines), encoding="utf-8")
     report = {"schema": SCHEMA, "decision": decision, "baseline": str(baseline_path),
               "before": a, "after": b, "matched_coverage": matched, "relative_changes": changes}
+    if after_meta.get("task_index"):
+        report["task_index"] = after_meta["task_index"]
+    if "selection" in after_meta["settings"]:
+        report["selection"] = after_meta["settings"]["selection"]
     if has_skill:
         report["comparison_warning"] = warning
         report["observed_skill_changes"] = observed_changes
@@ -683,8 +740,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="harness-lab eval", description=__doc__)
     parser.add_argument("--harness", choices=("codex",), required=True,
                         help="Harness to run")
-    parser.add_argument("--task", help="Work to evaluate with --perspective, or a single benchmark name or directory")
-    parser.add_argument("--perspective", help="Select a curated suite in combination with --task")
+    parser.add_argument("--task", help="A task ID or local directory, or implement for the curated ML suite")
+    parser.add_argument("--benchmark", help="Select a pinned benchmark release by ID")
+    parser.add_argument("--perspective", help="Filter by all of the specified comma-separated perspective tags")
+    parser.add_argument("--dry-run", action="store_true", help="Print the resolved selection as JSON without running it")
     changes = parser.add_mutually_exclusive_group()
     changes.add_argument("--change", nargs=2, metavar=("TYPE", "PATH"),
                          help="Compare a change of type skill (directory) or instructions (Markdown file) against the baseline")
@@ -692,7 +751,7 @@ def main(argv=None):
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--baseline", type=Path,
                         help="Reuse a saved measured arm or a comparison's candidate with a change (isolated runner)")
-    parser.add_argument("--model", required=True, help="Exact provider model ID (recorded in every trial)")
+    parser.add_argument("--model", help="Exact provider model ID (required for measured attempts)")
     parser.add_argument("--model-fingerprint", help="Trusted model artifact hash or immutable provider revision")
     parser.add_argument("--agent-version", help="Require this exact installed Codex version")
     parser.add_argument("--profile", choices=("everyday", "clean"),
@@ -725,22 +784,33 @@ def main(argv=None):
             else:
                 raise ValueError(f"Unknown change type {change_type!r}. Choose skill or instructions.")
         endpoint = os.environ.get("HARNESS_LAB_INFERENCE_URL")
+        if args.baseline and not endpoint:
+            raise ValueError("--baseline is available with the isolated endpoint runner")
         profile = args.profile or ("clean" if endpoint else "everyday")
         if endpoint and profile != "clean":
             raise ValueError("The endpoint runner requires --profile clean")
         if endpoint and change_type == "instructions":
             raise ValueError("Instruction replacement uses the native Codex runner. Unset HARNESS_LAB_INFERENCE_URL.")
-        suite = None
-        if args.perspective is not None or args.task in {name for name, _ in SUITES}:
-            suite = (args.task, args.perspective)
-            if suite not in SUITES:
-                available = ", ".join(f"--task {name} --perspective {view}" for name, view in SUITES)
-                raise ValueError(f"Select a supported task and perspective. Available: {available}")
-            if endpoint:
-                raise ValueError("Suites use the native Codex runner. Unset HARNESS_LAB_INFERENCE_URL.")
-            tasks = [task_source(name) for name in SUITES[suite]]
-        else:
-            tasks = [task_source(args.task or ("serving" if endpoint else "release-verification"))]
+        registry = load_registry(DATA / "index")
+        names, excluded, perspectives = select(registry, benchmark=args.benchmark, perspective=args.perspective,
+                                              task=args.task, default_task="serving" if endpoint else "release-verification")
+        curated = args.task == CURATED_TASK
+        if endpoint and (len(names) > 1 or curated):
+            raise ValueError("The endpoint runner supports a single task. Unset HARNESS_LAB_INFERENCE_URL for suites.")
+        tasks = [task_source(name, registry=registry) for name in names]
+        arms = [] if args.baseline else ["baseline"]
+        if source is not None:
+            arms.append("candidate")
+        plan = selection_plan(tasks, benchmark=args.benchmark, perspectives=perspectives, excluded=excluded,
+                              repeats=args.repeats, arms=arms)
+        if args.dry_run:
+            print(json.dumps(plan, indent=2, sort_keys=True))
+            return 0
+        if args.model is None:
+            raise ValueError("--model is required to run an evaluation")
+        print("Tasks: " + ", ".join(entry["id"] for entry in plan["tasks"]), flush=True)
+        print("Excluded: " + (", ".join(excluded) or "none"), flush=True)
+        print(f"Repeats per task and arm: {args.repeats}. Families: {plan['families']}. Total attempts: {plan['attempts']}.", flush=True)
         python = args.grader_python.expanduser().absolute()
         runtime = grader_runtime(python)
         binary = shutil.which("codex")
@@ -751,19 +821,17 @@ def main(argv=None):
             raise ValueError(f"Installed Codex {version} differs from --agent-version {args.agent_version}")
         settings = {"harness": args.harness, "model": args.model, "reasoning_effort": args.reasoning_effort,
                     "repeats": args.repeats, "timeout_seconds": args.timeout_seconds, "agent_version": version,
-                    "profile": profile,
+                    "profile": profile, "selection": plan,
                     "agent_binary_sha256": hashlib.sha256(Path(binary).resolve().read_bytes()).hexdigest()}
         output = args.output.expanduser().resolve() if args.output else None
         if output and output.is_dir():
             raise ValueError("--output expects a report file path")
         if not endpoint:
             from .native import run
-            if args.baseline:
-                raise ValueError("--baseline is available with the isolated endpoint runner")
             if output is None:
                 timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
                 output = Path.cwd() / f"harness-lab-report-{timestamp}.md"
-            return run(tasks, settings, source, binary, python, runtime, output, change_type=change_type, suite=suite)
+            return run(tasks, settings, source, binary, python, runtime, output, change_type=change_type)
         task = tasks[0]
         parsed = urlsplit(endpoint)
         if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username

@@ -56,13 +56,14 @@ elif sys.argv[1:2] == ["exec"]:
         assert not (workspace / "verdict.json").exists()
         assert (workspace / "expected.json").is_file()
         (workspace / "verdict.json").write_text(json.dumps({"decision":"hold","mismatched_ids":["risk-model"]}))
-    else:
-        assert "Implement this specification" in prompt
+    elif "Implement this specification" in prompt:
         modules = workspace / "mlops_bench_contracts"
         (module,) = modules.glob("[!_]*.py")
         problem = module.stem
         if problem == "serving_gate" and not candidate.is_file():
             module.write_text(module.read_text().replace("if 'baseline' == \"baseline\":", "if False:"))
+    else:
+        assert "data-quality-report.json" in prompt
     assert instructions.strip() in {"Project instructions", "Candidate instructions"}
     print(json.dumps({"type": "turn.completed", "usage": {
         "input_tokens": 88 if candidate.is_file() else 98, "output_tokens": 2}}))
@@ -99,6 +100,8 @@ class NativeCodexTests(unittest.TestCase):
         if suite:
             report_pattern = "suite-report.md"
             task = ["--task", "implement", "--perspective", "ml", "--repeats", "1", "--output", report_pattern]
+        if suite == "mixed":
+            task = ["--perspective", "ml", "--repeats", "1", "--output", report_pattern]
         result = subprocess.run(
             [sys.executable, "-I", "-m", "harness_lab", "eval", "--harness", "codex", *task,
              *(["--change", change_type, str(source)] if change_type else []), "--model", "fixture-model",
@@ -124,6 +127,12 @@ class NativeCodexTests(unittest.TestCase):
         attempts = records["attempts"]
         self.assertEqual(set(records["task_fingerprints"]), {row["task"] for row in attempts})
         count = 3 if suite else 2
+        if suite == "mixed":
+            plan = records["settings"]["selection"]
+            count = len(plan["tasks"])
+            self.assertEqual(plan["attempts"], len(attempts))
+            self.assertEqual({row["id"] for row in plan["tasks"]}, {row["task"] for row in attempts})
+            self.assertIn("serving", result.stdout)
         self.assertEqual(len(attempts), count * (2 if change_type else 1))
         arms = ["baseline", "candidate"] if change_type else ["baseline"]
         expected_order = [arm for i in range(count) for arm in (arms if i % 2 == 0 else arms[::-1])]
@@ -158,6 +167,26 @@ class NativeCodexTests(unittest.TestCase):
                 self.assertEqual(exposure["status"], expected_status if attempt["arm"] == "candidate" else "missing")
                 self.assertEqual(exposure["invocation"], "unknown")
         return report_path.read_text(encoding="utf-8"), attempts
+
+    @unittest.skipUnless(shutil.which("bwrap"), "Requires Linux bubblewrap")
+    def test_mixed_perspective(self):
+        for change in (None, "skill"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                skill = root / "candidate"
+                skill.mkdir()
+                (skill / "SKILL.md").write_text("Candidate")
+                report, attempts = self.run_evaluation(root, skill, change, suite="mixed")
+                self.assertIn("training-data-quality", {row["task"] for row in attempts})
+                for term in ("mlops-bench", "harness-lab", "families", "subset", "completion"):
+                    self.assertIn(term, report.lower())
+                self.assertNotIn("pooled across all problems", report)
+                for benchmark, total in (("harness-lab", 2), ("mlops-bench", 3)):
+                    counts = "1/" + str(total)
+                    if change:
+                        counts += " | " + ("1/2" if total == 2 else "0/3")
+                    self.assertIn(f"| `{benchmark}` | {counts} |", report)
+                self.assertNotIn("| Task completion | 2/5", report)
 
     def test_unverified_skill_does_not_earn_a_comparison(self):
         for state in ("missing", "duplicate"):

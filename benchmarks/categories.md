@@ -1,8 +1,20 @@
-# Benchmark categories
+# Benchmark coverage
 
-The catalog covers backend development, DevOps, machine learning, and networking. Links mark the categories with a shipped task. A category can have implementation, diagnosis, and review tasks.
+The Engineering Index contains eleven tasks across nine families and three pinned releases. The three Oracle MLOps gates form one family. [Harness Lab release](index/harness-lab.json) · [Oracle MLOps-Bench subset](index/mlops-bench.json) · [Terminal-Bench 2.0 subset](index/terminal-bench-2.json)
 
-## Backend
+| Area | Tasks / families | Shipped coverage | Gaps |
+| --- | ---: | --- | --- |
+| Engineering | 9 / 7 | API backward compatibility, incident diagnosis, network policy, training data quality, model release verification, serving, feature parity, monitoring, and log parsing. [Individual problems](README.md#individual-problems) | Schema migrations, realistic deployment and rollback, routing and DNS troubleshooting, model training and selection. |
+| Science | 1 / 1 | Fit two spectral peaks in a measured graphene sample. [Raman peak fitting](raman-fitting/prompt.md) | Experimental design, uncertainty estimation, and reproducing scientific results from raw measurements. |
+| Agentic workflows | 1 / 1 | Reconcile three calendar files and produce a meeting invitation under fixed constraints. [Scheduling under constraints](constraints-scheduling/prompt.md) | Interacting with live services, recovering from tool failures, and completing workflows that require handoffs or approvals. |
+
+Use perspectives to select across sources or families. For example, `debugging` selects checkout incident diagnosis and the Oracle monitoring gate. The tags and task metadata are recorded in the release manifests. [Selection commands](README.md#select-tasks)
+
+## Detailed engineering categories
+
+Links in the category lists point to shipped tasks.
+
+### Backend
 
 1. [API contracts and backward compatibility](api-pagination/prompt.md)
 2. Schema migrations and backfills
@@ -15,7 +27,7 @@ The catalog covers backend development, DevOps, machine learning, and networking
 
 Repo patches with regression tests are the starting format. [SWE-bench](https://github.com/SWE-bench/SWE-bench) · [Terminal-Bench 2](https://github.com/harbor-framework/terminal-bench-2)
 
-## DevOps
+### DevOps
 
 9. [Incident diagnosis and recovery](checkout-incident/prompt.md)
 10. CI workflows and release gates
@@ -28,7 +40,7 @@ Repo patches with regression tests are the starting format. [SWE-bench](https://
 
 Use recorded telemetry and configurations for verifiable operational decisions. [ITBench](https://github.com/itbench-hub/ITBench) · [AIOpsLab](https://github.com/microsoft/AIOpsLab)
 
-## Machine learning
+### Machine learning
 
 17. [Data contracts and quality](training-data-quality/prompt.md)
 18. [Feature engineering and training-serving parity](feature-parity/)
@@ -40,7 +52,7 @@ Use recorded telemetry and configurations for verifiable operational decisions. 
 
 Check model behavior and the data, artifacts, and decisions around it. [Oracle MLOps-Bench](https://github.com/oracle-samples/mlops-bench) · [MLE-Bench](https://github.com/openai/mle-bench)
 
-## Networking
+### Networking
 
 24. [Segmentation and network policy](network-segmentation/prompt.md)
 25. Routing and reachability

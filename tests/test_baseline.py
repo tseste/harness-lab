@@ -95,6 +95,9 @@ class EndpointTests(unittest.TestCase):
             self.assertNotIn(key, report)
         markdown = (run / "report.md").read_text()
         self.assertNotRegex(markdown.lower(), "candidate|comparison|regress|delta")
+        self.assertIn("subset", markdown.lower())
+        self.assertEqual(report["task_index"]["benchmark"], "harness-lab")
+        self.assertTrue(report["settings"]["selection"]["subset"])
         for text in ("release-verification", "1/1", "2/2", "3/3", "fixture"):
             self.assertIn(text, markdown)
         paired = self.evaluate("pair", "--skill", str(self.skill))
