@@ -18,7 +18,7 @@ The Engineering Index pins the tasks in each release and records their upstream 
 | `--task release-verification` | One registered problem. Use a directory such as `--task ./my-task` for a local task. |
 | `--task implement --perspective ml` | The original curated suite of three Oracle MLOps-Bench gates |
 
-Use `--dry-run` to preview the JSON plan without downloading tasks, signing in to Codex, or calling a model. Unset `HARNESS_LAB_INFERENCE_URL` for evaluations that run more than one problem.
+Use `--dry-run` to preview the JSON plan without downloading tasks, signing into a harness, or calling a model. Unset `HARNESS_LAB_INFERENCE_URL` for evaluations that run more than one problem.
 
 ```sh
 harness-lab eval --harness codex --benchmark terminal-bench-2 --dry-run
@@ -31,7 +31,7 @@ The plan lists task IDs, exclusions, subset status, arms, repeat count, distinct
 
 The package includes the index and source metadata. When you select an indexed task for evaluation, Harness Lab downloads its pinned inputs on first use, verifies their hashes, and caches the prepared task after checking its inventory against the index.
 
-Use `--fetch-only` to prepare tasks before running an evaluation. This requires neither Codex sign-in nor a model. The command prints each task ID and its cache path, separated by a tab.
+Use `--fetch-only` to prepare tasks before running an evaluation. This requires neither harness sign-in nor a model. The command prints each task ID and its cache path, separated by a tab.
 
 ```sh
 harness-lab eval --harness codex --benchmark harness-lab --fetch-only
@@ -96,7 +96,24 @@ The runner prints the paths to the Markdown report and the JSON attempt records.
 
 When a native attempt fails or times out, available raw diagnostics are saved under `~/.local/state/harness-lab/evidence/<run>/<attempt>/`. The attempt records include a relative reference when evidence was saved. The runner creates private directories and files with owner-only permissions and warns when it cannot save some evidence. These permissions limit access by other ordinary user accounts. Processes running as the same user and privileged users can still read the diagnostics.
 
-For Claude Code, OpenCode, and Hermes, use the [manual subscription walkthrough](subscriptions.md).
+### Native OpenCode
+
+Install OpenCode and connect the provider using its normal sign-in. Use `opencode models` to find the exact model ID. Unset `HARNESS_LAB_INFERENCE_URL` before running a measured attempt.
+
+```sh
+harness-lab eval --harness opencode --task release-verification --repeats 3 \
+  --model PROVIDER/MODEL
+```
+
+Pass `--variant NAME` to select an OpenCode model variant, or omit it to use the provider's default. OpenCode uses the same task selection, grading, and reporting as native Codex. Artifact grading works without bubblewrap as an exploratory measurement. Executable-code grading and verified native filesystem isolation require Linux with bubblewrap.
+
+The `everyday` profile freezes supported user and project context. It includes OpenCode configuration, skills, local agents, commands, modes, plugins, and tools, plus shared `AGENTS.md` and skill paths. It uses the OpenCode user config and data directories under `XDG_CONFIG_HOME` and `XDG_DATA_HOME`, or their standard home-directory defaults. Attempts copy the selected provider's entry from OpenCode's authentication file and inherit supported provider API keys and proxy variables. Native provider configuration in standard OpenCode files works in everyday runs. Environment-injected OpenCode configuration, arbitrary environment variables, and external credential stores are outside the frozen context. Use `--profile clean` for fresh task files and native authentication without the everyday configuration.
+
+Use `--change skill DIR` to place a supplied skill under `.agents/skills` in candidate workspaces. Use `--change instructions FILE` with the everyday profile and bubblewrap to replace the Git project root's `AGENTS.md` in candidate attempts. OpenCode can list discovered skills, but its CLI leaves rendered model exposure unverified. Both comparisons report each arm's measurements and qualify conclusions as exploratory.
+
+Usage and completed steps come from OpenCode's JSONL stream for the primary session. Nested sessions can have additional usage. Missing or incomplete telemetry remains unknown. Positive cost values are OpenCode's model price estimates.
+
+For Claude Code and Hermes, use the [manual subscription walkthrough](subscriptions.md).
 
 ### Isolated Codex endpoint runner
 
@@ -187,7 +204,7 @@ For each indexed task, add `benchmarks/index/sources/<task-id>.json` with its pi
 
 The intended design is one shared runner with a native adapter per harness. The harness owns sign-in, model selection, and inference. Harness Lab owns trial preparation, grading, and reporting.
 
-The parser and preflight select the Codex backend, and the native runner handles Codex execution and configuration observations. Keep task loading, suite selection, and grading shared when adding a harness. [CLI and grading](../src/harness_lab/evaluation.py) · [Native runner](../src/harness_lab/native.py)
+The parser and preflight select a backend. The native runner delegates execution and configuration observations to a host adapter. Keep task loading, suite selection, and grading shared when adding a harness. [CLI and grading](../src/harness_lab/evaluation.py) · [Native runner](../src/harness_lab/native.py)
 
 1. Use the harness's supported CLI and native sign-in. Resolve and record its version and model before the run. Keep provider-specific configuration in the adapter.
 2. Accept a prepared workspace, prompt, and timeout. Start a fresh session with the existing harness profile and project context. Keep verifier inputs outside the trial workspace.

@@ -1,4 +1,4 @@
-"""Measure a Codex baseline or compare it with a supplied change."""
+"""Measure a native agent baseline or compare it with a supplied change."""
 from __future__ import annotations
 
 import argparse
@@ -359,8 +359,8 @@ def score_trial(row, task, trial, started, workspace, output, python, runtime, g
     for key in ("agent_seconds", "input_tokens", "cached_input_tokens", "output_tokens", "cost_usd",
                 "tool_calls", "agent_turns", "quota"):
         row.setdefault(key, None)
-    row["tokens"] = (row["input_tokens"] + row["output_tokens"]
-                     if row["input_tokens"] is not None and row["output_tokens"] is not None else None)
+    row.setdefault("tokens", row["input_tokens"] + row["output_tokens"]
+                   if row["input_tokens"] is not None and row["output_tokens"] is not None else None)
     return row
 
 
@@ -377,7 +377,7 @@ def record_attempt(row, run_id, attempt, setup_sha256, setup_seconds):
               "tokens", "tool_calls", "agent_turns", "cost_usd", "quota", "failed_checks", "trace")
     row["coverage"] = {field: "measured" if row[field] is not None else "unknown" for field in fields}
     if trace is not None:
-        event_counts = trace.get("codex_jsonl", {}).get("events", {})
+        event_counts = (trace.get("codex_jsonl") or trace.get("opencode_jsonl") or {}).get("events", {})
         if not event_counts or event_counts.get("missing"):
             row["coverage"]["trace"] = "unknown"
         elif any(event_counts.get(key) for key in ("invalid", "other")):
@@ -846,7 +846,7 @@ def render_report(run: Path, baseline_path: Path, before_meta, before, after_met
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="harness-lab eval", description=__doc__)
-    parser.add_argument("--harness", choices=("codex",), required=True,
+    parser.add_argument("--harness", choices=("codex", "opencode"), required=True,
                         help="Harness to run")
     parser.add_argument("--task", help="A task ID or local directory, or implement for the curated ML suite")
     parser.add_argument("--benchmark", help="Select a pinned benchmark release by ID")
@@ -864,10 +864,12 @@ def main(argv=None):
                         help="Reuse a saved measured arm or a comparison's candidate with a change (isolated runner)")
     parser.add_argument("--model", help="Exact provider model ID (required for measured attempts)")
     parser.add_argument("--model-fingerprint", help="Trusted model artifact hash or immutable provider revision")
-    parser.add_argument("--agent-version", help="Require this exact installed Codex version")
+    parser.add_argument("--agent-version", help="Require this exact installed harness version")
     parser.add_argument("--profile", choices=("everyday", "clean"),
-                        help="Codex profile (defaults to everyday for native runs and clean for endpoint runs)")
-    parser.add_argument("--reasoning-effort", choices=("minimal", "low", "medium", "high", "xhigh"), default="high")
+                        help="Profile (defaults to everyday for native runs and clean for endpoint runs)")
+    parser.add_argument("--reasoning-effort", choices=("minimal", "low", "medium", "high", "xhigh"),
+                        help="Codex reasoning effort (defaults to high)")
+    parser.add_argument("--variant", help="Provider-specific OpenCode model variant")
     parser.add_argument("--timeout-seconds", type=int, default=600)
     parser.add_argument("--output", type=Path, help="Markdown report file (defaults to the current directory)")
     parser.add_argument("--work", type=Path, default=Path(".evals"), help="Artifact directory for the isolated runner")
@@ -877,6 +879,14 @@ def main(argv=None):
         if args.repeats < 1 or args.timeout_seconds < 1:
             raise ValueError("--repeats and --timeout-seconds must be positive")
         endpoint = os.environ.get("HARNESS_LAB_INFERENCE_URL")
+        if args.harness == "opencode" and endpoint and not (args.dry_run or args.fetch_only):
+            raise ValueError("OpenCode uses its native provider configuration. Unset HARNESS_LAB_INFERENCE_URL.")
+        if args.harness == "opencode":
+            endpoint = None
+        if args.variant is not None and args.harness != "opencode":
+            raise ValueError("--variant is available for OpenCode")
+        if args.reasoning_effort is not None and args.harness != "codex":
+            raise ValueError("--reasoning-effort is available for Codex. Use --variant for OpenCode.")
         registry = load_registry(DATA / "index")
         names, excluded, perspectives = select(registry, benchmark=args.benchmark, perspective=args.perspective,
                                               task=args.task, default_task="serving" if endpoint else "release-verification")
@@ -918,6 +928,10 @@ def main(argv=None):
             raise ValueError("The endpoint runner supports a single task. Unset HARNESS_LAB_INFERENCE_URL for suites.")
         if not (args.dry_run or args.model):
             raise ValueError("--model is required to run an evaluation")
+        if args.harness == "opencode" and args.model and (
+            "/" not in args.model or not all(part.strip() for part in args.model.split("/", 1))
+        ):
+            raise ValueError("OpenCode model IDs must use provider/model")
         tasks, entries = [], []
         for name in names:
             if args.dry_run and name in registry:
@@ -939,16 +953,28 @@ def main(argv=None):
         print(f"Repeats per task and arm: {args.repeats}. Families: {plan['families']}. Total attempts: {plan['attempts']}.", flush=True)
         python = args.grader_python.expanduser().absolute()
         runtime = grader_runtime(python)
-        binary = shutil.which("codex")
+        binary = shutil.which(args.harness)
+        label = "OpenCode" if args.harness == "opencode" else "Codex"
         if not binary:
-            raise ValueError("Codex CLI is required")
-        version = subprocess.check_output([binary, "--version"], text=True).strip().removeprefix("codex-cli ")
+            raise ValueError(f"{label} CLI is required")
+        if args.harness == "opencode":
+            from .native_opencode import npm_binary, version as opencode_version
+
+            launcher = Path(binary).resolve()
+            executable = npm_binary(launcher) or launcher
+            native_digest = hashlib.sha256(executable.read_bytes()).hexdigest()
+            version = opencode_version(executable)
+        else:
+            version = subprocess.check_output([binary, "--version"], text=True).strip().removeprefix("codex-cli ")
         if args.agent_version and args.agent_version != version:
-            raise ValueError(f"Installed Codex {version} differs from --agent-version {args.agent_version}")
-        settings = {"harness": args.harness, "model": args.model, "reasoning_effort": args.reasoning_effort,
+            raise ValueError(f"Installed {label} {version} differs from --agent-version {args.agent_version}")
+        settings = {"harness": args.harness, "model": args.model,
+                    "reasoning_effort": args.reasoning_effort or ("high" if args.harness == "codex" else None),
                     "repeats": args.repeats, "timeout_seconds": args.timeout_seconds, "agent_version": version,
                     "profile": profile, "selection": plan,
                     "agent_binary_sha256": hashlib.sha256(Path(binary).resolve().read_bytes()).hexdigest()}
+        if args.harness == "opencode":
+            settings.update(model_variant=args.variant, native_executable_sha256=native_digest)
         output = args.output.expanduser().resolve() if args.output else None
         if output and output.is_dir():
             raise ValueError("--output expects a report file path")

@@ -6,6 +6,7 @@ import re
 
 from .codex_telemetry import EVENT_TYPES, ITEM_TYPES, QUOTA_FIELDS
 from .measurement import METRICS, paired, summary
+from .opencode_telemetry import EVENT_TYPES as OPENCODE_EVENTS
 
 
 _METRIC_KEYS = {key for key, _ in METRICS}
@@ -68,6 +69,13 @@ def _trace(value, attempt_id):
             "items": _amounts(codex.get("items"), ITEM_TYPES | {"other"}),
             "tool_count_complete": codex.get("tool_count_complete") is True,
         }
+    if isinstance(trace.get("opencode_jsonl"), dict):
+        opencode = trace["opencode_jsonl"]
+        result["opencode_jsonl"] = {
+            "sha256": _text(opencode.get("sha256"), _SHA),
+            "events": _amounts(opencode.get("events"), OPENCODE_EVENTS | {"other", "missing", "invalid"}),
+            "tool_count_complete": opencode.get("tool_count_complete") is True,
+        }
     if isinstance(trace.get("responses_api"), dict):
         result["responses_api"] = _amounts(
             trace["responses_api"], {"requests", "model_responses_observed", "incomplete_observations"},
@@ -115,7 +123,7 @@ def _skill_exposure(value):
 
 def _failure_reason(record):
     status = record.get("status")
-    if status == "error" and type(code := record.get("exit_code")) is int:
+    if status == "error" and type(code := record.get("exit_code")) is int and code != 0:
         return f"Agent process exited with code {code}."
     if status == "grader_error" and record.get("execution_status") == "timeout":
         return "Agent exceeded the time limit and verifier execution failed."

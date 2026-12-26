@@ -85,7 +85,7 @@ def _prepare_evaluation(project: Path, harness: str) -> None:
         print(f"Found the {command} CLI on PATH at {executable}")
     else:
         print(f"Install the {command} CLI and add it to PATH to run {harness}")
-    if harness != "codex":
+    if harness not in {"codex", "opencode"}:
         print(f"Evaluation for {harness} is manual. See benchmarks/subscriptions.md for the comparison procedure.")
         return
 
@@ -103,8 +103,11 @@ def _prepare_evaluation(project: Path, harness: str) -> None:
         print("Found bubblewrap on PATH for filesystem isolation and executable-code grading")
     else:
         print("Verified filesystem isolation and executable-code grading require Linux with bubblewrap")
-    print("From the project directory, preview tasks with harness-lab eval --harness codex --dry-run")
-    print("For a native measured run, sign in with codex login and pass --model MODEL_ID to eval")
+    print(f"From the project directory, preview tasks with harness-lab eval --harness {harness} --dry-run")
+    if harness == "codex":
+        print("For a native measured run, sign in with codex login and pass --model MODEL_ID to eval")
+    else:
+        print("For a native measured run, connect your provider in OpenCode and pass --model PROVIDER/MODEL to eval")
 
 
 def _print_apply_result(project: Path, harness: str, receipt: dict, reviewer_skills: list[str]) -> None:
@@ -155,7 +158,7 @@ def main(argv=None):
                        help="Extend --clean to shared project context (AGENTS.md, AGENTS.override.md, and .agents/skills).")
     uninstall.add_argument("--build", type=Path, help="Build used for the installed setup (defaults to builds/staff-engineer).")
     uninstall.add_argument("--legacy", action="store_true", help="Use the pre-isolation setup receipt.")
-    commands.add_parser("eval", help="Measure a Codex baseline or compare a supplied change.")
+    commands.add_parser("eval", help="Measure a native agent baseline or compare a supplied change.")
     args = parser.parse_args(argv)
     if args.command == "apply" and args.shared and not args.clean:
         apply.error("--shared requires --clean")

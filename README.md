@@ -1,6 +1,6 @@
 # Harness Lab
 
-Harness Lab measures how coding agents perform on pinned benchmarks. Evaluate the Codex configuration you already use or compare it with a skill or instruction change you supply. Reports show correctness, wall time, and reported token use across repeated attempts. You decide what to adopt.
+Harness Lab measures how coding agents perform on pinned benchmarks. Evaluate the Codex or OpenCode configuration you already use or compare it with a skill or instruction change you supply. Reports show correctness, wall time, and reported token use across repeated attempts. You decide what to adopt.
 
 ## Installation
 
@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/tseste/harness-lab/main/install.sh 
 
 Check that `harness-lab apply --help` works before using these commands. Older releases used `setup` to install project guidance. To use the version in this checkout, prefix the examples with `uv run --locked --extra eval` when running from the repository root.
 
-Install Codex separately. The optional preparation command validates the bundled benchmark registry, creates the benchmark cache directory, and checks for the harness CLI and Codex grading and isolation prerequisites. It leaves project files untouched.
+Install Codex or OpenCode separately. The optional preparation command validates the bundled benchmark registry, creates the benchmark cache directory, and checks the selected CLI, grading dependencies, and isolation prerequisites. It leaves project files untouched. Pass `opencode` to prepare an OpenCode evaluation.
 
 ```sh
 harness-lab setup codex
@@ -59,7 +59,16 @@ Use `--change instructions ./candidate.md` to compare a full replacement for the
 
 Use `--benchmark ID` to select a pinned release or `--perspective TAG` to select tasks across sources. Use `--dry-run` to preview the selection and trial count or `--fetch-only` to cache the verified benchmark inputs. The runner prints the report and attempt record paths. [Task selection](benchmarks/README.md#select-tasks) · [Report template](src/harness_lab/report-template.md)
 
-For Claude Code, OpenCode, and Hermes, use the manual subscription walkthrough. [Manual comparisons](benchmarks/subscriptions.md)
+OpenCode uses its native provider connection. Connect your provider in OpenCode, then pass the exact `provider/model` ID. Unset `HARNESS_LAB_INFERENCE_URL` before running.
+
+```sh
+harness-lab eval --harness opencode --task release-verification --repeats 3 \
+  --model PROVIDER/MODEL
+```
+
+OpenCode supports the same task selectors, profiles, and supplied changes. Its skill and instruction comparisons are exploratory because OpenCode leaves model exposure unverified. [Native OpenCode guide](benchmarks/README.md#native-opencode)
+
+Use the manual walkthrough for Claude Code and Hermes. [Manual comparisons](benchmarks/subscriptions.md)
 
 ## Apply an optional build
 

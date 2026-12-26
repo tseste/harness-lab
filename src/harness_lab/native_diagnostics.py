@@ -50,7 +50,7 @@ def _copy(source, name, destination, target):
     return True
 
 
-def _save_attempt(row, events, grading, destination):
+def _save_attempt(row, events, grading, destination, harness):
     saved = missing = False
     if error := row.get("error"):
         try:
@@ -60,7 +60,7 @@ def _save_attempt(row, events, grading, destination):
         except OSError:
             missing = True
     sources = (
-        (events.parent, ((events.name, "codex.jsonl"), (events.with_suffix(".stderr").name, "codex.stderr"))),
+        (events.parent, ((events.name, f"{harness}.jsonl"), (events.with_suffix(".stderr").name, f"{harness}.stderr"))),
         (grading, tuple((f"{group}.{ext}", f"{group}.{ext}") for group in (*GROUPS, "local")
                         for ext in ("log", "xml"))),
     )
@@ -83,7 +83,7 @@ def _save_attempt(row, events, grading, destination):
     return saved, missing
 
 
-def retain_evidence(run_id, failures):
+def retain_evidence(run_id, failures, *, harness="codex"):
     """Publish only known diagnostic files, after the last trial has ended."""
     if not failures:
         return None, False
@@ -111,7 +111,7 @@ def retain_evidence(run_id, failures):
                 try:
                     os.mkdir(attempt, 0o700, dir_fd=run)
                     with _directory(attempt, parent=run, private=True) as destination:
-                        saved, missing = _save_attempt(row, events, grading, destination)
+                        saved, missing = _save_attempt(row, events, grading, destination, harness)
                     if saved:
                         retained = True
                         row["evidence"] = f"{run_id}/{attempt}"

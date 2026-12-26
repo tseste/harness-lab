@@ -136,7 +136,8 @@ class LocalReportTests(unittest.TestCase):
         result = compare_results(before, after)
         self.assertIn("regress", result[3].lower())
         self.assertIn("regress", suite_decision([("serving", result)]).lower())
-        native = problem_results(before, after, result, "##")
+        from harness_lab import native_codex, native_opencode
+        native = [problem_results(before, after, result, "##", host) for host in (native_codex, native_opencode)]
         from harness_lab.reporting import build_report, render_measurements
         rows = [dict(before[0], arm="baseline"), dict(after[0], arm="candidate")]
         table = render_measurements(build_report(rows, comparable=True), rows)
@@ -149,7 +150,7 @@ class LocalReportTests(unittest.TestCase):
             render_report(root, root / "baseline", meta, before, meta, after)
             report = json.loads((root / "report.json").read_text())
             self.assertEqual(report["after"]["local"], after[0]["tests"]["local"])
-            for rendered in (native, (root / "report.md").read_text()):
+            for rendered in (*native, (root / "report.md").read_text()):
                 self.assertIn("local", rendered.lower())
                 self.assertIn("5/6", rendered)
                 self.assertIn("3/3", rendered)
@@ -160,4 +161,5 @@ class LocalReportTests(unittest.TestCase):
         self.assertFalse(incomplete[2])
         self.assertIn("No decision", incomplete[3])
         self.assertIn("No suite decision", suite_decision([("serving", incomplete)]))
-        self.assertIn("N/A", problem_results(before, after, incomplete, "##").split("5/6")[1].splitlines()[0])
+        for host in (native_codex, native_opencode):
+            self.assertIn("N/A", problem_results(before, after, incomplete, "##", host).split("5/6")[1].splitlines()[0])

@@ -1,7 +1,8 @@
-"""Freeze the native Codex inputs and build narrowly mounted attempt contexts."""
+"""Freeze native inputs and build narrowly mounted attempt contexts."""
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -14,16 +15,10 @@ import tomllib
 from .acquisition import cache_root
 from .evaluation import DATA, IGNORED, LOCAL_CHECKS, SOURCE_DATA, copy_input, fingerprint, inventory
 from .execution import mask_mounted_directories
-from .setup_layout import GUIDE_NAMES, guide_directory
 
 
-USER_FILES = ("AGENTS.md", "AGENTS.override.md", "config.toml", "hooks.json")
-USER_DIRECTORIES = ("skills", "agents", "rules", "plugins")
-PROJECT_INPUTS = (".agents/skills", ".codex/skills", ".codex/agents", ".codex/rules",
-                  ".codex/config.toml", ".codex/hooks.json")
-PROJECT_GUIDES = tuple(f"{guide_directory('codex')}/{name}" for name in GUIDE_NAMES)
-ENV_KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "HTTP_PROXY", "HTTPS_PROXY",
-            "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+NETWORK_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+               "http_proxy", "https_proxy", "all_proxy", "no_proxy")
 SYSTEM_FILES = ("/etc/passwd", "/etc/group", "/etc/hosts", "/etc/resolv.conf",
                 "/etc/nsswitch.conf", "/etc/gai.conf", "/etc/ld.so.cache")
 SANDBOX_PATH = "/usr/bin:/bin:/usr/local/bin"
@@ -115,7 +110,8 @@ def overlaps(path, directories):
 class UserProfile:
     """Copy the selected user inputs, resolving links only inside approved roots."""
 
-    def __init__(self, home, profile, benchmark_cache, protected_paths):
+    def __init__(self, home, profile, benchmark_cache, protected_paths, *, source_roots="HOME and CODEX_HOME"):
+        self.source_roots = source_roots
         self.home = home.resolve()
         self.profile = profile.resolve()
         self.roots = (self.profile, self.home)
@@ -150,7 +146,7 @@ class UserProfile:
         self.check_path(resolved)
         root = next((root for root in self.roots if resolved.is_relative_to(root)), None)
         if root is None:
-            raise ValueError("the input resolves outside HOME and CODEX_HOME")
+            raise ValueError(f"the input resolves outside {self.source_roots}")
         info = resolved.lstat()
         is_directory = stat.S_ISDIR(info.st_mode)
         if directory is not None and directory != is_directory:
@@ -171,7 +167,7 @@ class UserProfile:
         if source.is_symlink():
             relative = resolved.relative_to(root)
             if (resolved.name.casefold() in BROAD_NAMES
-                    or (len(relative.parts) == 1 and resolved.name not in USER_DIRECTORIES
+                    or (len(relative.parts) == 1 and resolved.name not in {"skills", "agents", "rules", "plugins"}
                         and not (resolved / "SKILL.md").is_file())):
                 raise ValueError("the input points to a broad directory")
         target.mkdir()
@@ -212,7 +208,13 @@ def mounted_source(path, mounts):
 
 
 class NativeContext:
-    def __init__(self, assets, binary, settings, *, verifiers=()):
+    def __init__(self, assets, binary, settings, *, verifiers=(), host=None):
+        if host is None:
+            from . import native_codex as host
+        self.host = host
+        self.harness = settings.get("harness", "codex")
+        self.env_keys = NETWORK_ENV
+        self.assets = assets
         self.bwrap = shutil.which("bwrap") if sys.platform == "linux" else None
         self.isolation = "verified" if self.bwrap else "exploratory"
         self.cwd = Path.cwd()
@@ -224,8 +226,8 @@ class NativeContext:
                                                            *verifiers, *(path.parent for path in LOCAL_CHECKS.values()))}
         self.home = assets / "home"
         self.home.mkdir()
-        self.profile = self.home / ".codex"
-        self.profile.mkdir()
+        self.profile = self.home / host.PROFILE
+        self.profile.mkdir(parents=True)
         self.project_context = assets / "project"
         self.project_context.mkdir()
         self.project_mounts = {}
@@ -234,63 +236,21 @@ class NativeContext:
         executable = Path(binary).resolve()
         launcher_hash = file_hash(executable)
         if launcher_hash != settings["agent_binary_sha256"]:
-            raise ValueError("The Codex launcher changed while preparing the evaluation")
-        installed_binary = npm_binary(executable)
-        self.binary = assets / "bin" / ("codex.exe" if os.name == "nt" else "codex")
+            raise ValueError(f"The {host.NAME} launcher changed while preparing the evaluation")
+        installed_binary = host.npm_binary(executable)
+        self.binary = assets / "bin" / (self.harness + (".exe" if os.name == "nt" else ""))
         binary_hash = copy_context(installed_binary or executable, self.binary)
-        if installed_binary is None and binary_hash != launcher_hash:
-            raise ValueError("The Codex binary changed while preparing the evaluation")
+        expected_binary = settings.get("native_executable_sha256")
+        if (expected_binary is not None and binary_hash != expected_binary
+                or installed_binary is None and binary_hash != launcher_hash):
+            raise ValueError(f"The {host.NAME} binary changed while preparing the evaluation")
 
-        host_profile = Path(os.environ.get("CODEX_HOME") or host_home / ".codex").expanduser()
-        auth = host_profile / "auth.json"
-        if auth.exists():
-            if overlaps(auth.resolve(), (self.benchmark_cache, *self.protected_paths)):
-                raise ValueError("Native authentication overlaps protected benchmark or diagnostic data")
-            self.native_auth = assets / "native-auth.json"
-            copy_context(auth, self.native_auth)
-            self.native_auth.chmod(0o600)
-        auth_keys = set(ENV_KEYS)
-        if self.everyday:
-            user_profile = UserProfile(host_home, host_profile, self.benchmark_cache, self.protected_paths)
-            for name in (*USER_FILES, *USER_DIRECTORIES):
-                source = host_profile / name
-                if source.is_symlink() or source.exists():
-                    user_profile.copy(source, self.profile / name, directory=name in USER_DIRECTORIES)
-            user_skills = host_home / ".agents" / "skills"
-            if user_skills.is_symlink() or user_skills.exists():
-                user_profile.copy(user_skills, self.home / ".agents" / "skills", directory=True)
-            user_settings = config(self.profile / "config.toml")
-            configurations = [user_settings]
-            hooks = (self.profile / "hooks.json").is_file()
-            documents = doc_files(user_settings)
-            provider = user_settings.get("model_provider")
-            providers = user_settings.get("model_providers", {})
-            selected = providers.get(provider, {}) if isinstance(provider, str) and isinstance(providers, dict) else {}
-            key = selected.get("env_key") if isinstance(selected, dict) else None
-            if isinstance(key, str) and key:
-                auth_keys.add(key)
-            self.project_base = self.project or self.cwd
-            relative = self.cwd.relative_to(self.project_base)
-            layers = [self.project_base.joinpath(*relative.parts[:depth]) for depth in range(len(relative.parts) + 1)]
-            for layer in layers:
-                for name in PROJECT_INPUTS:
-                    self._snapshot_project(layer, name)
-                for name in PROJECT_GUIDES:
-                    self._snapshot_project(layer, name, file_only=True)
-                project_settings = config(self.project_context / layer.relative_to(self.project_base)
-                                          / ".codex" / "config.toml")
-                configurations.append(project_settings)
-                hooks = hooks or (layer / ".codex" / "hooks.json") in self.project_mounts
-                documents.update(doc_files(project_settings))
-            for layer in layers:
-                for name in sorted(documents):
-                    self._snapshot_project(layer, name)
-            settings["profile_warnings"] = self.profile_warnings(configurations, hooks)
-        else:
-            self.project_base = self.cwd
-        self.env = {key: os.environ[key] for key in auth_keys if key in os.environ}
+        self.project_base = self.project or self.cwd
+        relative = self.cwd.relative_to(self.project_base)
+        layers = [self.project_base.joinpath(*relative.parts[:depth]) for depth in range(len(relative.parts) + 1)]
+        self.env = host.freeze_profile(self, settings, host_home, layers)
         if installed_binary:
-            self.env["CODEX_MANAGED_BY_NPM"] = "1"
+            self.env.update(host.PACKAGED_ENV)
         self.snapshot = {"home": inventory(self.home), "project": inventory(self.project_context),
                          "agent_binary_sha256": binary_hash, "project_root_marker": bool(self.project)}
         settings["context_sha256"] = fingerprint(self.snapshot)
@@ -299,6 +259,29 @@ class NativeContext:
                                           "network": "host access"}
         if installed_binary:
             settings["native_executable_sha256"] = binary_hash
+
+    def freeze_auth(self, source, target, *, select_provider=None):
+        if not (source.exists() or source.is_symlink()):
+            return
+        if overlaps(source.resolve(), (self.benchmark_cache, *self.protected_paths)):
+            raise ValueError("Native authentication overlaps protected benchmark or diagnostic data")
+        frozen = self.assets / "native-auth.json"
+        if select_provider is None:
+            copy_context(source, frozen)
+        else:
+            if source.is_symlink() or not source.is_file():
+                raise ValueError("Native authentication must be a regular file")
+            try:
+                credentials = json.loads(source.read_text(encoding="utf-8"))
+            except (UnicodeError, ValueError):
+                raise ValueError("OpenCode authentication file is not valid JSON") from None
+            if not isinstance(credentials, dict):
+                raise ValueError("OpenCode authentication file must contain a provider mapping")
+            if select_provider not in credentials:
+                return
+            frozen.write_text(json.dumps({select_provider: credentials[select_provider]}), encoding="utf-8")
+        frozen.chmod(0o600)
+        self.native_auth = (frozen, target)
 
     def _snapshot_project(self, layer, name, *, file_only=False):
         path = layer / name
@@ -380,13 +363,14 @@ class NativeContext:
         """Create a fresh context. Resolve observed paths only through its known mounts."""
         home = state / "home"
         if copy_input(self.home, home) != self.snapshot["home"]:
-            raise ValueError("Frozen Codex profile changed before the attempt")
+            raise ValueError(f"Frozen {self.host.NAME} profile changed before the attempt")
         if inventory(self.project_context) != self.snapshot["project"]:
             raise ValueError("Frozen project context changed before the attempt")
         if file_hash(self.binary) != self.snapshot["agent_binary_sha256"]:
-            raise ValueError("Frozen Codex binary changed before the attempt")
+            raise ValueError(f"Frozen {self.host.NAME} binary changed before the attempt")
         if self.native_auth is not None:
-            copy_context(self.native_auth, home / ".codex" / "auth.json")
+            source, target = self.native_auth
+            copy_context(source, home / target)
         mounts = dict(self.project_mounts)
         if replacement is not None:
             target, source, digest = replacement
@@ -397,7 +381,7 @@ class NativeContext:
         cache = home / ".cache"
         cache.mkdir()
         guest_home = SANDBOX_HOME if self.bwrap else home
-        sandbox_env = {**self.env, "HOME": str(guest_home), "CODEX_HOME": str(guest_home / ".codex"),
+        sandbox_env = {**self.env, **self.host.environment(guest_home), "HOME": str(guest_home),
                        "XDG_CONFIG_HOME": str(guest_home / ".config"), "XDG_CACHE_HOME": str(guest_home / ".cache"),
                        "XDG_DATA_HOME": str(guest_home / ".local/share"), "XDG_STATE_HOME": str(guest_home / ".local/state"),
                        "LANG": "C.UTF-8"}
@@ -445,9 +429,19 @@ class NativeContext:
                 hidden.update((package / "data" / "benchmarks", package / "local_checks"))
         if self.project is not None:
             command += ["--dir", str(self.project / ".git")]
-        for destination, source in mounts.items():
-            command += ["--ro-bind", str(source), str(destination)]
-        guest_binary = "/run/harness-lab/codex"
+        writable = {}
+        for destination, source in list(mounts.items()):
+            directory = destination.parent
+            if directory.name in self.host.WRITABLE_PROJECT_DIRECTORIES and directory.is_relative_to(self.project_base):
+                root = state / "project-config" / directory.relative_to(self.project_base)
+                copy_context(source, root / destination.name)
+                writable[directory] = root
+                del mounts[destination]
+        for flag, directories in (("--ro-bind", mounts), ("--bind", writable)):
+            for destination, source in directories.items():
+                command += [flag, str(source), str(destination)]
+        mounts.update(writable)
+        guest_binary = f"/run/harness-lab/{self.harness}"
         command += ["--ro-bind", str(self.binary), guest_binary, "--bind", str(home), str(guest_home),
                     "--bind", str(workspace), str(workspace), "--chdir", str(workspace)]
         hidden_roots = sorted(path for path in hidden if not any(parent in hidden for parent in path.parents))
@@ -462,7 +456,7 @@ class NativeContext:
             subprocess.run([*command, "/usr/bin/true"], cwd=workspace, env=sandbox_env,
                            capture_output=True, check=True, timeout=10)
         except (OSError, subprocess.SubprocessError) as error:
-            raise ValueError("The native Codex sandbox could not start with the frozen attempt mounts") from error
+            raise ValueError(f"The native {self.host.NAME} sandbox could not start with the frozen attempt mounts") from error
 
         accessible = ((workspace, workspace), (guest_home, home), *mounts.items())
         return [*command, guest_binary], sandbox_env, lambda path: mounted_source(path, accessible)
