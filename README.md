@@ -70,6 +70,16 @@ OpenCode supports the same task selectors, profiles, and supplied changes. Its s
 
 Use the manual walkthrough for Claude Code and Hermes. [Manual comparisons](benchmarks/subscriptions.md)
 
+## Analyze saved attempts
+
+Run `analyze` on a native `*.attempts.json` file or an endpoint `report.json`. The command reads the saved file and prints Markdown to standard output. You can move the file to another machine and analyze it offline without the evaluation workspace or harness setup.
+
+```sh
+harness-lab analyze path/to/report.md.attempts.json
+```
+
+The analysis groups outcomes and failed checks by task and arm, using all assigned attempts as the denominator. Evidence links identify attempts and point to their records in the JSON. The report retains the saved pairing qualification and uses observed trace coverage to explain the limits of each finding.
+
 ## Apply an optional build
 
 Run `apply` from the project you want to configure, or pass `--project PATH`. The bundled staff engineer build includes project guidance and four advisory reviewers for code, security, ML releases, and production investigation. It supports `codex`, `claude-code`, `opencode`, and `hermes`.

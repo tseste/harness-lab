@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -119,8 +121,19 @@ class EndpointTests(unittest.TestCase):
             self.assertEqual(row["task"], "release-verification")
             self.assertEqual(row["status"], "passed")
             self.assertEqual(row["tokens"], 10)
-        self.evaluate("reuse", "--baseline", str(run / "baseline"), "--change", "skill", str(self.skill))
+        reused = self.evaluate("reuse", "--baseline", str(run / "baseline"), "--change", "skill", str(self.skill))
         self.assertEqual(self.observed, [False, False, True, True])
+
+        # A copied public report is sufficient, including when a baseline was reused.
+        for source in (run, paired, reused):
+            with tempfile.TemporaryDirectory() as offline:
+                shutil.copyfile(source / "report.json", Path(offline) / "report.json")
+                result = subprocess.run([sys.executable, "-IB", "-m", "harness_lab", "analyze", "report.json"],
+                                        cwd=offline, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("release-verification", result.stdout)
+                self.assertIn("1/1", result.stdout)
+                self.assertEqual("candidate" in result.stdout.lower(), source != run)
 
     def test_paired_order_and_unverified_exposure(self):
         run = self.evaluate("alternating", "--repeats", "3", "--skill", str(self.skill))

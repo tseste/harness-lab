@@ -10,14 +10,14 @@ import subprocess
 import sys
 
 from . import __version__
-from .setup import HARNESSES, _linked_path, apply_setup, resolve_build, setup_receipt, uninstall_setup
-from .setup_layout import PROJECT_LAYOUT
 
 
 _SKILL_ID = re.compile(r"[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*")
 
 
 def _reviewer_skill_ids(build: Path, harness: str) -> list[str]:
+    from .setup import _linked_path
+
     path = build / "roles.json"
     if _linked_path(path):
         raise ValueError(f"Expected regular reviewer skill metadata: {path}")
@@ -52,6 +52,8 @@ def _prepare_evaluation(project: Path, harness: str) -> None:
     from .acquisition import cache_root
     from .evaluation import DATA, grader_runtime
     from .index import load_registry
+    from .setup import _linked_path
+    from .setup_layout import PROJECT_LAYOUT
 
     registry = load_registry(DATA / "index")
     cache = cache_root()
@@ -111,6 +113,8 @@ def _prepare_evaluation(project: Path, harness: str) -> None:
 
 
 def _print_apply_result(project: Path, harness: str, receipt: dict, reviewer_skills: list[str]) -> None:
+    from .setup import setup_receipt
+
     print(f"Installed {harness} setup {receipt['release']} in {project}")
     print(f"Recorded manifest {receipt['manifest_sha256']} in {setup_receipt(harness)}")
     skill_directory = receipt["skill_directory"]
@@ -132,10 +136,15 @@ def _print_apply_result(project: Path, harness: str, receipt: dict, reviewer_ski
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "analyze":
+        from .analysis import main as analyze_main
+        return analyze_main(argv[1:])
     if argv and argv[0] == "eval":
         from .evaluation import main as eval_main
         return eval_main(argv[1:])
-    parser = argparse.ArgumentParser(prog="harness-lab", description="Prepare evaluations and apply agent builds.",
+    from .setup_layout import HARNESSES
+
+    parser = argparse.ArgumentParser(prog="harness-lab", description="Measure agent performance and apply agent builds.",
                                      allow_abbrev=False)
     parser.add_argument("--version", action="version", version=f"harness-lab {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -159,10 +168,13 @@ def main(argv=None):
     uninstall.add_argument("--build", type=Path, help="Build used for the installed setup (defaults to builds/staff-engineer).")
     uninstall.add_argument("--legacy", action="store_true", help="Use the pre-isolation setup receipt.")
     commands.add_parser("eval", help="Measure a native agent baseline or compare a supplied change.")
+    commands.add_parser("analyze", help="Explain saved attempts offline.")
     args = parser.parse_args(argv)
     if args.command == "apply" and args.shared and not args.clean:
         apply.error("--shared requires --clean")
     try:
+        from .setup import apply_setup, resolve_build, uninstall_setup
+
         project = args.project.expanduser().resolve(strict=True)
         if not project.is_dir():
             raise ValueError(f"Expected a project directory at {project}")
