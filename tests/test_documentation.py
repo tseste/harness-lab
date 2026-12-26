@@ -48,3 +48,14 @@ class DocumentationTests(unittest.TestCase):
                     self.assertEqual(list(project.iterdir()), [])
                 else:
                     self.assertTrue((project / ".codex/harness-lab/setup.json").is_file())
+
+    def test_pages_planner_matches_engineering_index(self):
+        from harness_lab.index import load_registry
+
+        root = Path(__file__).resolve().parents[1]
+        html = (root / "docs/index.html").read_text(encoding="utf-8")
+        catalog = json.loads(html.split('<script type="application/json" id="catalog">')[1].split('</script>')[0])
+        registry = load_registry(root / "benchmarks/index")
+        expected = [[name, row["benchmark"], row["perspectives"], row["grader"] != "data-only"]
+                    for name, row in registry.items()]
+        self.assertCountEqual(catalog, expected)

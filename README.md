@@ -2,6 +2,8 @@
 
 Harness Lab measures how coding agents perform on pinned benchmarks. Evaluate the Codex or OpenCode configuration you already use or compare it with a skill or instruction change you supply. Reports show correctness, wall time, and reported token use across repeated attempts. You decide what to adopt.
 
+[Open the evaluation guide and interactive run planner](https://tseste.github.io/harness-lab/)
+
 ## Installation
 
 On macOS or Linux, run
@@ -97,6 +99,8 @@ harness-lab uninstall codex
 ```
 
 ## Development
+
+The [documentation source](docs/index.html) is a static site. Run `python -m http.server --directory docs --bind 127.0.0.1 8000` for a local preview. The planner catalog in `docs/index.html` mirrors the Engineering Index. Run `python -m unittest discover -s tests -p test_documentation.py` in the development environment to check it. To publish an update, copy the contents of `docs/`, including `.nojekyll`, to the root of the `gh-pages` branch.
 
 The build guide covers changes to the bundled guidance and roles. Research reports preserve the measured results and their provenance. [Build guide](builds/staff-engineer/README.md) · [Research](research/README.md)
 

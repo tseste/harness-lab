@@ -1,0 +1,92 @@
+:root {
+  --ink: #162339;
+  --text: #39506a;
+  --accent: #2949ce;
+  --line: #dce3ed;
+  --pale: #eff3ff;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font: 16px/1.65 system-ui, sans-serif;
+  color: var(--text);
+  scroll-padding-top: 96px;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body, h1, h2, h3, pre { margin: 0 }
+a { color: var(--accent); text-underline-offset: .2em }
+a:hover { text-decoration-thickness: 2px }
+:focus-visible { outline: 3px solid #6185ee; outline-offset: 3px }
+.skip { position: absolute; top: -100px; z-index: 3; background: white; padding: 8px }
+.skip:focus { top: 0 }
+.wrap { width: min(1110px, 91%); margin: auto }
+header { position: sticky; top: 0; z-index: 2; background: white; border-bottom: 1px solid var(--line) }
+.bar, .brand, .heading, footer, .check, .estimate { display: flex; align-items: center; gap: 12px }
+.bar { height: 72px; gap: 20px; font-size: .9rem }
+.bar a, nav a { text-decoration: none; color: var(--ink) }
+.bar a:hover, nav a:hover { color: var(--accent) }
+.brand { font-size: 1.24rem; font-weight: 750; letter-spacing: -.04em }
+.divider { border-left: 1px solid var(--line); padding-left: 20px }
+.repo { margin-left: auto; font-weight: 600 }
+.layout { display: grid; grid-template-columns: 220px minmax(0, 770px); gap: 7%; padding: 52px 0 }
+nav { position: sticky; top: 120px; align-self: start; font-size: .92rem }
+.label, caption { font: 600 .77rem/1.5 var(--mono); color: #536782; letter-spacing: .06em; text-transform: uppercase; text-align: left; margin: 0 0 12px }
+nav a { display: block; padding: 8px 13px; margin: 2px 0 2px -13px; border-radius: 6px }
+nav a[aria-current] { color: var(--accent); font-weight: 650; background: var(--pale) }
+.links { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 24px }
+.links a { color: var(--text) }
+main { min-width: 0; overflow-wrap: anywhere }
+h1, h2, h3, strong, summary, th { color: var(--ink) }
+h1, h2, h3 { line-height: 1.18; letter-spacing: -.035em }
+h1 { font-size: clamp(2.15rem, 4vw, 2.85rem) }
+h2 { font-size: 1.85rem }
+h3 { margin-top: 28px; font-size: 1.2rem }
+.intro { font-size: 1.15rem; line-height: 1.6; margin-bottom: 28px }
+section + section, footer { padding-top: 38px; margin-top: 40px; border-top: 1px solid var(--line) }
+.planner { border: 1px solid #cbd6e5; border-radius: 15px; padding: 24px; box-shadow: 0 5px 16px #132f6109; margin-bottom: 26px }
+.heading, footer { justify-content: space-between }
+.heading h2 { font-size: 1.35rem }
+.badge { color: #04614f; background: #dff7ee; padding: 3px 10px; font: bold .78rem/1.5 var(--mono); border-radius: 16px }
+.fields { display: grid; grid-template-columns: 1.1fr 1.35fr 2fr .76fr; gap: 12px; margin: 20px 0 14px }
+label { min-width: 0; font-size: .86rem; font-weight: 600; color: var(--ink) }
+input, select, button { font: inherit; color: inherit; cursor: pointer }
+select, input[type=number] { width: 100%; margin-top: 5px; height: 42px; border: 1px solid #bdcadd; padding: 0 8px; border-radius: 7px; background: white; font-weight: 450; text-overflow: ellipsis }
+input[type=number] { cursor: text }
+.check { gap: 8px; width: fit-content; cursor: pointer }
+input[type=checkbox] { margin: 0; width: 17px; height: 17px; accent-color: var(--accent) }
+.estimate { flex-wrap: wrap; margin-top: 18px; padding: 13px 15px; border-radius: 8px 8px 0 0; background: var(--pale); font: .85rem/1.5 var(--mono); gap: 4px 16px }
+.estimate strong { color: var(--accent); font-size: .98rem }
+code { font: .88em/1.65 var(--mono); background: #eef2f8; padding: .12em .3em; border-radius: 4px; color: #153665 }
+pre { display: flex; align-items: flex-start; gap: 14px; padding: 17px; background: #14213a; border-radius: 8px }
+pre code { color: #eff5ff; padding: 0; flex: 1; min-width: 0; white-space: pre-wrap; background: none }
+.terminal pre { border-radius: 0 0 8px 8px }
+button { font: 600 .75rem/1.6 system-ui, sans-serif; background: #263b5f; border: 1px solid #506788; border-radius: 5px; color: white; padding: 3px 9px }
+button:hover { background: var(--accent) }
+#note { font-size: .88rem; margin: 13px 0 0 }
+details { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px }
+summary { cursor: pointer; font-weight: 600; font-size: .94rem }
+details pre { margin-top: 12px }
+aside { border-left: 3px solid var(--accent); background: #f4f7ff; padding: 17px 20px; margin: 24px 0; font-size: .95rem }
+table { border-collapse: collapse; width: 100%; font-size: .91rem; margin: 26px 0 }
+th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line) }
+thead { background: #f2f5fa }
+footer { font-size: .9rem }
+@media (max-width: 970px) {
+  .layout { display: block; max-width: 770px; padding-top: 0 }
+  nav { position: static; display: flex; overflow: auto; white-space: nowrap; padding: 12px 0 24px }
+  nav a { margin: 0; padding: 7px 10px }
+  .links, .label { display: none }
+}
+@media (max-width: 740px) {
+  .bar { height: 62px }
+  .divider { display: none }
+  .fields { grid-template-columns: 1fr 1fr }
+  .wide { grid-column: span 2 }
+  .fields label:last-child { display: flex; gap: 10px; align-items: center; grid-column: span 2 }
+  input[type=number] { width: 86px; margin: 0 }
+  .planner, pre { padding: 14px }
+  pre { flex-direction: column; gap: 10px }
+  pre code { flex: auto; max-width: 100% }
+  .estimate { flex-direction: column; align-items: start; font-size: .77rem }
+  table { font-size: .8rem }
+  td, th { padding: 7px 4px }
+  footer { flex-wrap: wrap }
+}
