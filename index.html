@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Plan a Harness Lab benchmark, compare Codex or OpenCode configurations, and interpret saved attempts offline.">
+  <title>Harness Lab · Evaluation guide</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="guide.js"></script>
+</head>
+<body id="top">
+<a class="skip" href="#content">Skip to guide</a>
+<header><div class="wrap bar">
+  <a class="brand" href="#top">
+    <svg viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
+      <rect width="36" height="36" rx="10" fill="#2949ce"/>
+      <path d="M9 10v16m18-16v16M9 18h18" stroke="white" stroke-width="3" stroke-linecap="round"/>
+      <path d="M18 11v14" stroke="#99f1d7" stroke-width="3" stroke-linecap="round"/>
+    </svg>
+    Harness Lab
+  </a>
+  <span class="divider">Documentation</span>
+  <a class="repo" href="https://github.com/tseste/harness-lab">GitHub <span aria-hidden="true">↗</span></a>
+</div></header>
+<div class="wrap layout">
+  <nav aria-label="Guide sections">
+    <p class="label">Evaluation guide</p>
+    <a href="#plan" aria-current="location">Plan a run</a>
+    <a href="#setup">Install and sign in</a>
+    <a href="#compare">Compare a change</a>
+    <a href="#results">Read the report</a>
+    <a href="#analyze">Analyze offline</a>
+    <div class="links">
+      <p class="label">Reference</p>
+      <a href="https://github.com/tseste/harness-lab/blob/main/benchmarks/README.md">Benchmark guide ↗</a>
+      <a href="https://github.com/tseste/harness-lab/blob/main/benchmarks/categories.md">Index coverage ↗</a>
+      <a href="https://github.com/tseste/harness-lab/tree/main/research">Recorded studies ↗</a>
+    </div>
+  </nav>
+  <main id="content">
+    <section id="plan">
+      <h1>Compare agent configurations</h1>
+      <p class="intro">Does adding a skill help your agent finish more tasks? Run the same model with and without the skill, then compare correctness, time and token use.</p>
+      <div class="planner">
+        <div class="heading"><h2>Plan a run</h2><span class="badge">Dry run</span></div>
+        <div id="controls" hidden>
+          <div class="fields">
+            <label>Harness<select id="host"><option value="codex">Codex</option><option value="opencode">OpenCode</option></select></label>
+            <label>Select by<select id="mode"><option value="task">Task</option><option value="benchmark">Benchmark</option><option value="perspective">Perspective</option></select></label>
+            <label class="wide"><span id="kind">Task</span><select id="scope"></select></label>
+            <label>Repeats<input type="number" id="repeats" min="1" step="1" value="3" required></label>
+          </div>
+          <label class="check"><input type="checkbox" id="change"> Compare with a skill</label>
+        </div>
+        <noscript>Use the command below to preview three baseline attempts. Enable JavaScript to change the selection.</noscript>
+        <div class="estimate" aria-live="polite">
+          <strong id="total">3 attempts</strong><span id="formula">1 task × 3 repeats × 1 arm</span>
+        </div>
+        <div class="terminal">
+          <pre><code id="command">harness-lab eval --harness codex --task release-verification --repeats 3 --dry-run</code></pre>
+        </div>
+        <p id="note">The preview prints a JSON plan. It downloads no tasks and calls no model.</p>
+        <details id="selection" hidden><summary>Selected tasks</summary><ul id="tasks"></ul></details>
+      </div>
+      <p>A <strong>task</strong> is one problem. A <strong>benchmark</strong> selects a pinned release. A <strong>perspective</strong> filters across releases. For example, <code>debugging</code> brings together checkout incident diagnosis and monitoring regression detection.</p>
+      <p>Combine tags with a comma to require both. You can also filter within a benchmark. Your installed CLI’s <code>--dry-run</code> output is authoritative for its version of the index.</p>
+      <pre><code>harness-lab eval --harness codex --benchmark mlops-bench --perspective ml,debugging --dry-run</code></pre>
+    </section>
+    <section id="setup">
+      <h2>Install and sign in</h2>
+      <p>Install <a href="https://github.com/tseste/harness-lab#installation">Harness Lab</a> and your chosen agent CLI. For a checkout of <code>main</code>, prefix each Harness Lab command with <code>uv run --locked --extra eval</code> from the repository root.</p>
+      <h3>Codex</h3>
+      <pre><code>harness-lab setup codex
+codex login</code></pre>
+      <p>Choose <strong>Sign in with ChatGPT</strong> for a subscription run. The optional setup check validates prerequisites and prepares the cache. It leaves project instructions untouched.</p>
+      <h3>OpenCode</h3>
+      <pre><code>harness-lab setup opencode</code></pre>
+      <p>Connect your provider in OpenCode. Use the full <code>provider/model</code> ID. For either native harness, unset <code>HARNESS_LAB_INFERENCE_URL</code> if you previously configured the <a href="https://github.com/tseste/harness-lab/blob/main/benchmarks/README.md#isolated-codex-endpoint-runner">isolated endpoint runner</a>.</p>
+      <aside><strong>Check isolation before spending tokens.</strong> Verified native filesystem isolation and executable-code grading require Linux with bubblewrap. Artifact tasks such as <code>release-verification</code> can run in exploratory mode without it. Native trials retain network access.</aside>
+    </section>
+    <section id="compare">
+      <h2>Compare a change</h2>
+      <p>Start in the project you want to measure. The default <code>everyday</code> profile takes a snapshot of supported settings, instructions and skills. Choose <code>--profile clean</code> to keep authentication and start without that context.</p>
+      <p>Replace <code>YOUR_MODEL_ID</code> and point <code>./my-skill</code> to a directory containing a valid <code>SKILL.md</code>. This command runs six real attempts and can consume your provider quota.</p>
+      <pre><code>harness-lab eval --harness codex --task release-verification --change skill ./my-skill --repeats 3 --model YOUR_MODEL_ID --timeout-seconds 300</code></pre>
+      <p>Three baseline attempts use the original configuration. Three candidate attempts add the supplied skill. Each starts with fresh task files. Omit <code>--change skill ./my-skill</code> for a baseline alone.</p>
+      <details><summary>Compare project instructions</summary>
+        <p>Use <code>--change instructions ./candidate.md</code> with the everyday profile on Linux with bubblewrap. The file replaces the project root’s entire <code>AGENTS.md</code> in candidate workspaces. Include any instructions you want to preserve.</p>
+      </details>
+      <details><summary>Run OpenCode</summary>
+        <pre><code>harness-lab eval --harness opencode --task release-verification --repeats 3 --model PROVIDER/MODEL</code></pre>
+        <p>OpenCode records discovered skills but leaves model exposure unverified. Skill and instruction comparisons remain exploratory.</p>
+      </details>
+    </section>
+    <section id="results">
+      <h2>Read the report</h2>
+      <p>Open the Markdown report at the path printed by the CLI. Check which tasks qualify for comparison before interpreting the numbers.</p>
+      <table>
+        <caption>Illustrative results · three repeats per arm</caption>
+        <thead><tr><th>Task</th><th>Baseline</th><th>Candidate</th><th>Reading</th></tr></thead>
+        <tbody>
+          <tr><th>Release verification</th><td>1/3</td><td>2/3</td><td>One more completion</td></tr>
+          <tr><th>Checkout incident</th><td>2/3</td><td>2/3</td><td>Tied on completions</td></tr>
+          <tr><th>API pagination</th><td>2/3</td><td>1/3</td><td>Grader error in one trial</td></tr>
+        </tbody>
+      </table>
+      <p>Here the first two tasks qualify. The grader error prevents a comparison for API pagination and the suite overall. All assigned attempts still count in the per-arm summaries.</p>
+      <h3>What changed?</h3>
+      <p>Completion requires all applicable checks to pass. F2P checks test new behavior, P2P checks test preserved behavior, and some tasks have additional local checks. The report compares totals across repeats. Changing the order of identical outcomes leaves correctness unchanged.</p>
+      <p>Even when completions tie, one check may improve while another regresses. The analyzer compares individual checks when failure IDs are complete. A small observed difference alone cannot establish cause.</p>
+      <h3>What did it cost?</h3>
+      <p>Check measurement coverage beside each median. A dash means unavailable. Compare agent time, end-to-end time, tokens, tool calls and turns where available. Native Codex leaves model turns unknown. Files touched and lines added or deleted describe the final workspace diff, so reverted edits disappear.</p>
+      <aside><strong>Example from the lab.</strong> In the <a href="https://github.com/tseste/harness-lab/tree/main/research/2026-12-08-verification-methodology">release evidence pilot</a>, neither configuration produced a verdict in three attempts. A backend error and a timeout left gaps in usage data. The observed token medians could not settle whether the skill helped.</aside>
+    </section>
+    <section id="analyze">
+      <h2>Analyze offline</h2>
+      <p>Use the native <code>*.attempts.json</code> file or the endpoint runner’s <code>report.json</code>. Substitute the path printed by your evaluation. Redirect the Markdown to a new file to keep the original evidence intact.</p>
+      <pre><code>harness-lab analyze path/to/report.md.attempts.json &gt; findings.md</code></pre>
+      <p>Follow the attempt links to inspect failed checks and trace coverage. When ordered events are complete, look for repeated failing test commands or an edit with no recognized test afterward. Wrappers and external checks can go unseen. A missing test event alone cannot prove the agent skipped verification.</p>
+      <p>Analysis reads the saved record without calling a model or changing future trials. Keep raw logs and workspaces private. Review instruction diffs before sharing a report.</p>
+    </section>
+    <footer><a href="#top">Back to top ↑</a><a href="https://github.com/tseste/harness-lab/blob/main/benchmarks/README.md#read-the-measurements">Measurement reference ↗</a></footer>
+  </main>
+</div>
+<script type="application/json" id="catalog">
+[
+  ["checkout-incident", "harness-lab", ["debugging", "devops"], false],
+  ["release-verification", "harness-lab", ["ml", "review"], false],
+  ["training-data-quality", "harness-lab", ["ml", "review"], false],
+  ["network-segmentation", "harness-lab", ["networking", "implementation"], false],
+  ["api-pagination", "harness-lab", ["backend", "implementation"], true],
+  ["serving", "mlops-bench", ["ml", "implementation"], true],
+  ["feature-parity", "mlops-bench", ["ml", "implementation"], true],
+  ["monitoring-regression", "mlops-bench", ["ml", "debugging", "implementation"], true],
+  ["regex-log", "terminal-bench-2", ["implementation", "data-processing"], false],
+  ["raman-fitting", "terminal-bench-2", ["data-processing", "scientific-computing"], false],
+  ["constraints-scheduling", "terminal-bench-2", ["planning", "scheduling"], false]
+]
+</script>
+</body>
+</html>

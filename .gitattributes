@@ -1,6 +1,0 @@
-# Keep pinned fixture inputs and recorded measurements byte-for-byte.
-benchmarks/** -text
-research/**/results.json -text
-
-# Build manifests hash these canonical source bytes on every platform.
-builds/** -text
