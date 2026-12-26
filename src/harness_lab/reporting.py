@@ -5,6 +5,7 @@ from math import isfinite
 import re
 
 from .codex_telemetry import EVENT_TYPES, ITEM_TYPES, QUOTA_FIELDS
+from .trace_actions import valid_actions
 from .measurement import METRICS, paired, summary
 from .opencode_telemetry import EVENT_TYPES as OPENCODE_EVENTS
 
@@ -61,6 +62,9 @@ def _trace(value, attempt_id):
     result = {}
     if attempt_id:
         result["reference"] = f"{attempt_id}#trace"
+    if valid_actions(trace.get("actions")):
+        result["actions"] = trace["actions"]
+        result["actions_complete"] = trace.get("actions_complete") is True
     if isinstance(trace.get("codex_jsonl"), dict):
         codex = trace["codex_jsonl"]
         result["codex_jsonl"] = {
@@ -177,7 +181,7 @@ def public_attempt(row):
     return record
 
 
-def build_report(rows, *, comparable, task_perspectives=None):
+def build_report(rows, *, comparable, task_perspectives=None, qualified_tasks=()):
     """Summarize every assigned observation, with paired statistics where coverage allows."""
     arms = defaultdict(list)
     tasks = defaultdict(lambda: defaultdict(list))
@@ -203,6 +207,11 @@ def build_report(rows, *, comparable, task_perspectives=None):
                   for task, task_arms in tasks.items()},
         "paired": differences,
     }
+    if not comparable and qualified_tasks:
+        # Keep the suite unqualified, including for readers of earlier schema-1 files.
+        result["task_pairs"] = {
+            task: paired(tasks[task]["baseline"], tasks[task]["candidate"]) for task in sorted(qualified_tasks)
+        }
     if perspectives:
         result["perspectives"] = {
             perspective: {arm: summary(perspective_arms[arm], include_checks=False) for arm in sorted(perspective_arms)}
@@ -305,10 +314,10 @@ def _summary_table(arms, *, show_delivery=False):
     return _table(headers, rows)
 
 
-def _comparison_table(differences):
-    sections = {"Overall": differences}
-    if len(differences["tasks"]) > 1:
-        sections.update({f"Task {name}": task for name, task in differences["tasks"].items()})
+def _comparison_table(differences, scopes):
+    sections = {"Overall": differences} if differences else {}
+    if not differences or len(scopes) > 1:
+        sections.update({f"Task {name}": task for name, task in scopes.items()})
     rows = [
         (label.capitalize(), *(_stats(scope[key], signed=True) if scope[key] is not None else "—"
                                for scope in sections.values()))
@@ -333,19 +342,19 @@ def render_measurements(data, rows):
              *_table(("Arm", "Verified completions", "First attempt", "Incomplete with passing checks",
                       "Timeouts", "Infrastructure failures"), outcome_rows)]
     differences = data["paired"]
-    if differences is not None:
-        regressed = [task for task, result in differences["tasks"].items() if result["regressions"]]
-        comparable_tasks = sum(result["matched"] for result in differences["tasks"].values())
-        assigned_tasks = len(differences["tasks"])
-        if regressed:
-            regressions = ", ".join(f"`{task}`" for task in regressed)
-        elif comparable_tasks:
-            regressions = "None observed"
-        else:
-            regressions = "Unavailable"
-        lines += ["", f"Task regressions · {regressions} ({comparable_tasks}/{assigned_tasks} comparable tasks)"]
+    scopes = differences["tasks"] if differences else data.get("task_pairs", {})
+    if scopes:
+        comparable_tasks = sum(result["matched"] for result in scopes.values())
+        for direction in ("regressions", "improvements"):
+            names = [f"`{task}`" for task, scope in scopes.items() if scope[direction]]
+            observed = ", ".join(names) or ("None observed" if comparable_tasks else "Unavailable")
+            lines += ["", f"Task {direction} · {observed} ({comparable_tasks}/{len(data['tasks'])} comparable tasks)"]
+        lines += ["", "Directions describe observed completion or check counts across repeats. "
+                  "A task can move in both directions on different checks."]
+        if not differences:
+            lines += ["", "Overall comparison unavailable. Only qualified tasks have differences below."]
     elif "candidate" in arms:
-        lines += ["", "Task regressions · Unavailable"]
+        lines += ["", "Task regressions · Unavailable", "", "Task improvements · Unavailable"]
 
     lines += ["", "## Attempt measurements", "", *_attempts(rows),
               "", "— indicates an unavailable measurement. Cached input is already included in input tokens."]
@@ -364,7 +373,8 @@ def render_measurements(data, rows):
     if len(data["tasks"]) > 1:
         for task, task_arms in data["tasks"].items():
             lines += ["", f"### Task `{task}`", "", *_summary_table(task_arms, show_delivery=True)]
-    if differences is not None:
-        lines += ["", "## Paired differences", "", "Candidate minus baseline for the same task and repeat.", "",
-                  *_comparison_table(differences)]
+    if scopes:
+        lines += ["", "## Paired differences", "", "Resource deltas are candidate minus baseline by task and repeat. "
+                  "They do not imply shared randomness between attempts.", "",
+                  *_comparison_table(differences, scopes)]
     return "\n".join(lines)

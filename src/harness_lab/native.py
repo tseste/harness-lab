@@ -160,7 +160,7 @@ def suite_decision(comparisons, *, task_groups=None):
         return describe_correctness_changes(regressed, improved)
     if all(rate(after["completion"]) == 1 for _, (_, after, _, _) in comparisons):
         return "Both setups completed every measured attempt."
-    return "Correctness tied below full completion in the measured attempts."
+    return "Correctness tied below full completion on aggregate metrics. Individual check outcomes may differ."
 
 
 def task_identity(task):
@@ -249,14 +249,14 @@ def write_baseline_report(destination, measurements, context, results, host):
 
 
 def write_report(destination, settings, change, results, attempts, host, *, change_record, change_type):
-    warnings = set()
+    warnings = {}
     if change is not None:
-        for _, rows in results:
+        for task, rows in results:
             baseline, candidate = rows["baseline"], rows["candidate"]
             warning = comparison_warning(baseline, align_attempts(baseline, candidate) or candidate,
                                          change_type=change_type)
             if warning:
-                warnings.add(warning)
+                warnings[task["name"]] = warning
     exploratory = bool(warnings)
     attempts = [public_attempt(row) for row in attempts]
     by_id = {row["attempt_id"]: row for row in attempts}
@@ -266,10 +266,15 @@ def write_report(destination, settings, change, results, attempts, host, *, chan
     if change is not None:
         for task, rows in results:
             before, after, matched, decision = compare_results(rows["baseline"], rows["candidate"])
-            comparisons.append((task["name"], (before, after, matched and not exploratory, decision)))
-    comparable = bool(comparisons) and all(comparison[2] for _, comparison in comparisons)
+            name = task["name"]
+            if name in warnings:
+                decision = "Exploratory measurement. " + warnings[name]
+            comparisons.append((name, (before, after, matched and name not in warnings, decision)))
+    qualified = {name for name, comparison in comparisons if comparison[2]}
+    comparable = len(qualified) == len(results)
     task_perspectives = {task["name"]: (task.get("index") or {}).get("perspectives", ()) for task, _ in results}
-    measurement = build_report(attempts, comparable=comparable, task_perspectives=task_perspectives)
+    measurement = build_report(attempts, comparable=comparable, task_perspectives=task_perspectives,
+                               qualified_tasks=qualified)
     records = write_attempt_records(destination, settings, change_record, results, attempts, measurement)
     measurements = render_measurements(measurement, attempts)
     isolation = ", ".join(sorted({row["isolation"] for row in attempts}))
@@ -301,11 +306,10 @@ def write_report(destination, settings, change, results, attempts, host, *, chan
         sections = suite_results(results, comparisons, notes=notes)
         for (task, rows), (_, comparison) in zip(results, comparisons):
             sections.append(problem_heading(task))
-            if not exploratory:
-                sections.append(comparison[3])
+            sections.append(comparison[3])
             sections.append(problem_results(rows["baseline"], rows["candidate"], comparison, "###", host))
-    if exploratory:
-        decision = "Exploratory measurement. " + " ".join(sorted(warnings))
+    if exploratory and not qualified:
+        decision = "Exploratory measurement. " + " ".join(sorted(set(warnings.values())))
     template = Template(Path(__file__).with_name("report-template.md").read_text(encoding="utf-8"))
     destination.write_text(template.substitute(measurements=measurements, context="\n".join(context),
                                                change=change, decision=decision,
@@ -373,7 +377,8 @@ def run(tasks, settings, source, binary, python, runtime, destination, *, change
     settings["execution_sha256"] = fingerprint({name: file_hash(driver.with_name(name))
                                                 for name in ("execution.py", "native_isolation.py",
                                                              "native_diagnostics.py", "exposure.py",
-                                                             "measurement.py", Path(host.__file__).name, host.TELEMETRY)})
+                                                             "measurement.py", "trace_actions.py",
+                                                             Path(host.__file__).name, host.TELEMETRY)})
     destination.parent.mkdir(parents=True, exist_ok=True)
     host_options = host.options(settings)
     run_id = uuid4().hex

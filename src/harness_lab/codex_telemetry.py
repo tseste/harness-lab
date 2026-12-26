@@ -7,6 +7,8 @@ import json
 import math
 import threading
 
+from .trace_actions import ActionLog, command_action
+
 
 USAGE_KEYS = ('input_tokens', 'cached_input_tokens', 'output_tokens', 'cost_usd')
 TOOL_TYPES = {
@@ -82,6 +84,7 @@ def read_usage(events):
     items = Counter()
     tools = {}
     tool_finishes = set()
+    actions = ActionLog()
     usage_records = []
     quota = None
     user_turn_open = False
@@ -142,8 +145,14 @@ def read_usage(events):
                     continue
                 if tools.setdefault(item_id, item_kind) != item_kind:
                     ambiguous_tools = True
-                if kind == 'item.completed':
+                if kind == 'item.completed' and item_id not in tool_finishes:
                     tool_finishes.add(item_id)
+                    if item_kind == 'file_change' and item.get('status') == 'completed':
+                        actions.append('edit')
+                    elif item_kind == 'command_execution':
+                        actions.append(command_action(item.get('command'), item.get('exit_code')))
+                    else:
+                        actions.append('other')
     complete_usage = not (kinds['missing'] or kinds['invalid'] or ambiguous_turns or user_turn_open)
     complete_tools = (complete_usage and started_turns > 0 and started_turns == closed_turns
                       and not ambiguous_tools and tools.keys() == tool_finishes)
@@ -153,7 +162,8 @@ def read_usage(events):
         # A Codex exec turn may contain several separate model responses.
         'agent_turns': None,
         'quota': quota,
-        'trace': {'codex_jsonl': {'sha256': digest.hexdigest(), 'events': dict(kinds),
+        'trace': {**actions.export(complete_tools and not any(kinds[k] for k in ('other', 'error', 'turn.failed'))),
+                  'codex_jsonl': {'sha256': digest.hexdigest(), 'events': dict(kinds),
                                  'items': dict(items), 'tool_count_complete': complete_tools}},
     }
 

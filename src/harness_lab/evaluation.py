@@ -380,7 +380,10 @@ def record_attempt(row, run_id, attempt, setup_sha256, setup_seconds):
         event_counts = (trace.get("codex_jsonl") or trace.get("opencode_jsonl") or {}).get("events", {})
         if not event_counts or event_counts.get("missing"):
             row["coverage"]["trace"] = "unknown"
-        elif any(event_counts.get(key) for key in ("invalid", "other")):
+        elif (any(event_counts.get(key) for key in ("invalid", "other"))
+              or trace.get("actions_complete") is False
+              or (trace.get("responses_api") or {}).get("incomplete_observations")
+              or row.get("execution_status") in ("error", "timeout")):
             row["coverage"]["trace"] = "partial"
     if row["grading_seconds"] is None:
         for field in ("grading_seconds", "failed_checks"):
@@ -650,7 +653,7 @@ def compare_results(before, after):
         elif ar == br == 1:
             decision = "Both setups achieved full correctness in the measured attempts."
         else:
-            decision = "Correctness tied below full completion in the measured attempts."
+            decision = "Correctness tied below full completion on aggregate metrics. Individual check outcomes may differ."
     return a, b, matched, decision
 
 
@@ -997,7 +1000,7 @@ def main(argv=None):
                                         "grading_sha256": hashlib.sha256(Path(__file__).with_name("grading.py").read_bytes()).hexdigest()},
                     "execution_sha256": fingerprint({name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
                                                      for name in ("execution.py", "exposure.py", "measurement.py",
-                                                                  "codex_telemetry.py")})})
+                                                                  "codex_telemetry.py", "trace_actions.py")})})
         saved = load_baseline(args.baseline.resolve(), task, settings) if args.baseline else None
         runs = args.work.expanduser().resolve() / "runs"
         runs.mkdir(parents=True, exist_ok=True)

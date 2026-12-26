@@ -281,7 +281,8 @@ def summary(rows, *, include_checks=True):
     return result
 
 
-def _regressed(left, right):
+def _legacy_regressed(left, right):
+    """Validate repeat-level flags written before task-level comparison."""
     if left["status"] == "passed" and right["status"] != "passed":
         return True
     left_totals, right_totals = _check_totals(left), _check_totals(right)
@@ -294,6 +295,36 @@ def _regressed(left, right):
     old_failures, new_failures = left.get("failed_checks"), right.get("failed_checks")
     return (old_failures is not None and new_failures is not None
             and bool(set(new_failures) - set(old_failures)))
+
+
+def _complete_check_ids(row):
+    checks = row.get("failed_checks")
+    scores = row.get("tests") or {}
+    if (row.get("coverage") or {}).get("failed_checks") not in (None, "measured"):
+        return False
+    if not isinstance(checks, list) or not scores or len(checks) != len(set(checks)):
+        return False
+    observed = Counter(check.partition(":")[0] for check in checks)
+    return observed == Counter({g: s["total"] - s["passed"] for g, s in scores.items()})
+
+
+def task_changes(before, after):
+    """Compare favorable counts for one fully matched task, irrespective of repeat order."""
+    counts = []
+    for arm in (before, after):
+        totals = Counter({"completions": _completion(arm)["passed"]})
+        for row in arm:
+            for group, score in (row.get("tests") or {}).items():
+                totals[group] += score["passed"]
+        counts.append(totals)
+    left, right = counts
+    # Compare named checks only when every failed case has a distinct recorded ID.
+    if all(_complete_check_ids(row) for row in (*before, *after)):
+        old, new = (Counter(check for row in arm for check in row["failed_checks"]) for arm in (before, after))
+        for check in old.keys() | new.keys():
+            left[check], right[check] = len(before) - old[check], len(after) - new[check]
+    return {name: (left[name], right[name]) for name in sorted(left.keys() | right.keys())
+            if left[name] != right[name]}
 
 
 def matching_check_coverage(before, after):
@@ -319,7 +350,7 @@ def align_attempts(before, after):
     return aligned if aligned and len(aligned) == len(before) == len(after) else None
 
 
-def paired(before, after):
+def paired(before, after, *, legacy=False):
     """Compare observations for the same unique task and repeat assignments."""
     before, after = list(before), list(after)
     pairs = [(left, right) for left, right in _attempt_pairs(before, after)
@@ -328,8 +359,23 @@ def paired(before, after):
     if matched:
         aligned_before, aligned_after = zip(*pairs)
         matched = matching_check_coverage(aligned_before, aligned_after)
-    regressions = {left["task"] for left, right in pairs if matched and _regressed(left, right)}
-    result = {"matched": matched, "pairs": len(pairs), "regressions": sorted(regressions)}
+    result = {"matched": matched, "pairs": len(pairs), "regressions": []}
+    if legacy:
+        result["regressions"] = sorted({a["task"] for a, b in pairs if matched and _legacy_regressed(a, b)})
+    else:
+        result["improvements"] = []
+        if matched:
+            by_task = {}
+            for a, b in pairs:
+                left, right = by_task.setdefault(a["task"], ([], []))
+                left.append(a)
+                right.append(b)
+            for task in sorted(by_task):
+                changes = task_changes(*by_task[task])
+                if any(b < a for a, b in changes.values()):
+                    result["regressions"].append(task)
+                if any(b > a for a, b in changes.values()):
+                    result["improvements"].append(task)
     for key, _ in METRICS:
         result[key] = None
         if matched and all(_number(left.get(key)) and _number(right.get(key)) and left[key] >= 0 and right[key] >= 0

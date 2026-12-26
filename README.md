@@ -78,7 +78,7 @@ Run `analyze` on a native `*.attempts.json` file or an endpoint `report.json`. T
 harness-lab analyze path/to/report.md.attempts.json
 ```
 
-The analysis groups outcomes and failed checks by task and arm, using all assigned attempts as the denominator. Evidence links identify attempts and point to their records in the JSON. The report retains the saved pairing qualification and uses observed trace coverage to explain the limits of each finding.
+The analysis groups outcomes and failed checks by task and arm, using all assigned attempts as the denominator. Evidence links identify attempts and point to their records in the JSON. It shows which tasks qualify for comparison and how completion and check counts changed across repeats. When ordered tool events are available, it also flags patterns in failed attempts, such as a final recorded edit with no recognized test afterward. See [measurement coverage and limits](benchmarks/README.md#read-the-measurements).
 
 ## Apply an optional build
 

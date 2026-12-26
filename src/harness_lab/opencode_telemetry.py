@@ -5,6 +5,8 @@ import hashlib
 import json
 import math
 
+from .trace_actions import ActionLog, command_action
+
 EVENT_TYPES = {"step_start", "step_finish", "tool_use", "text", "reasoning", "error"}
 
 
@@ -44,8 +46,9 @@ def read_usage(events, *, completed=True):
     steps = []
     step_open = False
     incomplete_steps = False
-    ambiguous_tools = session_error = False
+    ambiguous_tools = incomplete_actions = session_error = False
     tools = set()
+    actions = ActionLog()
     seen_finishes = set()
     with events.open("rb") as stream:
         for line in stream:
@@ -81,7 +84,19 @@ def read_usage(events, *, completed=True):
                 if part.get("type") != "tool" or not isinstance(call, str) or not call:
                     ambiguous_tools = True
                     continue
+                if call in tools:
+                    continue
                 tools.add(call)
+                tool, state = part.get("tool"), _object(part.get("state"))
+                if state.get("status") not in ("completed", "error"):
+                    incomplete_actions = True
+                if tool in ("edit", "write", "apply_patch", "multiedit") and state.get("status") == "completed":
+                    actions.append("edit")
+                elif tool == "bash":
+                    command = _object(state.get("input")).get("command")
+                    actions.append(command_action(command, _object(state.get("metadata")).get("exit")))
+                else:
+                    actions.append("other")
     if not counts:
         counts["missing"] = 1
     session_error |= bool(counts["error"])
@@ -93,6 +108,7 @@ def read_usage(events, *, completed=True):
         "agent_turns": len(steps) if complete else None,
         "tool_calls": len(tools) if complete and not ambiguous_tools else None,
         "session_error": session_error,
-        "trace": {"opencode_jsonl": {"sha256": digest.hexdigest(), "events": dict(counts),
+        "trace": {**actions.export(complete and not ambiguous_tools and not incomplete_actions),
+                  "opencode_jsonl": {"sha256": digest.hexdigest(), "events": dict(counts),
                                     "tool_count_complete": complete and not ambiguous_tools}},
     }

@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 
 from .codex_telemetry import EVENT_TYPES as CODEX_EVENTS, ITEM_TYPES as CODEX_ITEMS
-from .measurement import paired
+from .measurement import paired, task_changes
+from .trace_actions import valid_actions
 from .opencode_telemetry import EVENT_TYPES as OPENCODE_EVENTS
 
 
@@ -148,8 +149,14 @@ def _evidence(indices):
 
 def _trace_coverage(row):
     coverage = (row.get("coverage") or {}).get("trace", "unknown")
-    if coverage in ("measured", "partial") and not row.get("trace"):
+    trace = row.get("trace") or {}
+    if coverage in ("measured", "partial") and not trace:
         return "unknown"
+    if coverage == "measured":
+        if row.get("execution_status") in ("error", "timeout") or _status(row) in ("error", "timeout"):
+            return "partial"
+        if trace.get("actions_complete") is False or ("actions" in trace and not valid_actions(trace["actions"])):
+            return "partial"
     return coverage
 
 
@@ -170,7 +177,57 @@ def _final_changes(row):
     return count if type(count) is int and count >= 0 and coverage in (None, "measured") else None
 
 
+def _behavior(rows, indices, *, across_tasks=False):
+    """Describe only observed actions in verifier failures, independently of other arms."""
+    failed = [i for i in indices if _status(rows[i]) == "failed"]
+    if not failed:
+        return
+    missing, untested, repeated = [], [], []
+    for i in failed:
+        row = rows[i]
+        trace = row.get("trace") or {}
+        actions = trace.get("actions")
+        if (_trace_coverage(row) != "measured" or trace.get("actions_complete") is not True
+                or not valid_actions(actions)):
+            missing.append(i)
+            continue
+        after_edit = False
+        for action in actions:
+            if action == "edit":
+                after_edit = True
+            elif action.startswith("test_"):
+                after_edit = False
+        if after_edit:
+            untested.append(i)
+        if actions.count("test_failed") >= 2:
+            repeated.append(i)
+    for affected, label, limit in (
+        (untested, "Failed attempts with no recognized test after the last recorded edit",
+         "A verification step may be missing. Wrappers, shell edits and external tests can go unobserved."),
+        (repeated, "Repeated failing test commands in failed attempts",
+         "At least two recognized test commands returned nonzero. They may exercise different tests."),
+        (missing, "Failed attempts without usable action order",
+         "These attempts are excluded from behavioral claims, but remain in the denominator."),
+    ):
+        if not affected:
+            continue
+        if across_tasks:
+            tasks = sorted({rows[i]["task"] for i in affected})
+            if len(tasks) < 2 or affected is missing:
+                continue
+            label += " across " + ", ".join(map(_code, tasks))
+        yield _finding(rows, affected, len(indices), label, limit)
+
+
 def _findings(rows, groups):
+    for arm in _ARMS:
+        indices = [i for i, row in enumerate(rows) if row["arm"] == arm]
+        recurring = list(_behavior(rows, indices, across_tasks=True))
+        if recurring:
+            yield f"## Patterns across tasks · {arm}"
+            yield ""
+            yield from recurring
+            yield ""
     for (task, arm), indices in sorted(groups.items()):
         assigned = len(indices)
         outcomes, checks, unknown_checks = defaultdict(list), defaultdict(list), []
@@ -206,6 +263,7 @@ def _findings(rows, groups):
         if unknown_checks:
             yield _finding(rows, unknown_checks, assigned, "Failed check IDs unknown or incomplete",
                            "Recorded check frequencies may undercount failures.")
+        yield from _behavior(rows, indices)
         failed = outcomes.get("failed", ())
         unchanged = [i for i in failed if _final_changes(rows[i]) == 0]
         if unchanged:
@@ -218,71 +276,88 @@ def _findings(rows, groups):
         yield ""
 
 
-def _replay(rows):
-    # Reuse the report's pairing policy with the verifier fields only.
+def _qualified(saved, rows):
+    """Validate the saved decision under its original policy, including older schema-1 files."""
+    if not isinstance(saved, dict) or type(saved.get("matched")) is not bool or type(saved.get("pairs")) is not int:
+        raise ValueError("Invalid saved comparison")
     arms = defaultdict(list)
     for row in rows:
-        observed = {key: row.get(key) for key in ("task", "trial", "tests", "failed_checks")}
+        observed = {key: row.get(key) for key in ("task", "trial", "tests", "failed_checks", "coverage")}
         arms[row["arm"]].append({**observed, "status": _status(row)})
-    return paired(arms["baseline"], arms["candidate"])
-
-
-def _qualified(saved, replayed):
-    if (not isinstance(saved, dict) or type(saved.get("matched")) is not bool
-            or type(saved.get("pairs")) is not int or not isinstance(saved.get("regressions"), list)
-            or any(saved[key] != replayed[key] for key in ("matched", "pairs", "regressions"))):
-        raise ValueError("Saved comparison at /measurement/paired conflicts with the attempts")
+    legacy = "improvements" not in saved
+    replayed = paired(arms["baseline"], arms["candidate"], legacy=legacy)
+    keys = ("matched", "pairs", "regressions") if legacy else ("matched", "pairs", "regressions", "improvements")
+    if any(saved.get(key) != replayed[key] for key in keys):
+        raise ValueError("Saved comparison conflicts with the attempts")
     return saved["matched"]
 
 
 def _comparison(data, rows, groups):
     arms = {arm for _, arm in groups}
+    tasks = sorted({task for task, _ in groups})
     saved = data["measurement"]["paired"]
-    if arms == {"baseline"} and saved is None:
+    partial = data["measurement"].get("task_pairs")
+    if partial is not None and (saved is not None or not isinstance(partial, dict)
+                                or not partial or not set(partial) < set(tasks)):
+        raise ValueError("Invalid partial task comparison")
+    if arms == {"baseline"} and saved is None and partial is None:
         if any(row.get("isolation") == "exploratory" for row in rows):
             yield "The saved baseline includes exploratory attempts with unverified isolation."
             yield ""
         return
     yield "## Saved comparison"
     yield ""
-    if saved is None:
+    if saved is None and partial is None:
         yield ("Exploratory or unqualified comparison. The saved `/measurement/paired` is null, "
                "so the task findings describe each arm separately.")
         yield ""
         return
     profiles = {row["profile"] for row in rows if isinstance(row.get("profile"), str)}
     if (arms != set(_ARMS) or data.get("matched_coverage") is False or data.get("comparison_warning")
-            or any(row.get("isolation") == "exploratory" for row in rows) or len(profiles) > 1):
+            or len(profiles) > 1):
         raise ValueError("Saved comparison has contradictory qualification fields")
 
-    matched = _qualified(saved, _replay(rows))
-    tasks = sorted({task for task, _ in groups})
-    saved_tasks = saved.get("tasks")
-    if not isinstance(saved_tasks, dict) or set(saved_tasks) != set(tasks):
-        raise ValueError("Saved comparison has inconsistent tasks at /measurement/paired/tasks")
+    if saved is not None:
+        matched = _qualified(saved, rows)
+        scopes = saved.get("tasks")
+        if not isinstance(scopes, dict) or set(scopes) != set(tasks):
+            raise ValueError("Saved comparison has inconsistent tasks at /measurement/paired/tasks")
+    else:
+        matched, scopes = False, partial
     if matched:
-        yield (f"Comparable overall on **{saved['pairs']}/{len(rows) // 2}** assigned trial pairs "
-               "according to `/measurement/paired`.")
+        yield f"Comparable overall on **{saved['pairs']}/{len(rows) // 2}** assigned trial pairs."
     else:
         yield "Overall pairing is unavailable. The saved report qualifies comparisons by task below."
-    yield "The comparison matches by task and trial. Both arms’ saved scores appear in the evidence records."
+    yield ("Counts show baseline → candidate across repeats. Repeat IDs check coverage. "
+           "Observed differences cannot establish a causal effect.")
     yield ""
     for task in tasks:
-        baseline, candidate = (groups.get((task, arm), []) for arm in _ARMS)
-        scope = saved_tasks[task]
-        if not _qualified(scope, _replay([rows[i] for i in baseline + candidate])):
+        if task not in scopes:
             yield f"- {_code(task)} has no qualified paired result."
             continue
-        by_trial = {rows[i]["trial"]: i for i in candidate}
-        trial_pairs = [(i, by_trial[rows[i]["trial"]]) for i in baseline]
-        regressions = [(i, j) for i, j in trial_pairs if _replay([rows[i], rows[j]])["regressions"]]
-        if not regressions:
-            yield f"- {_code(task)} has **0/{len(baseline)}** trial pairs with a recorded regression."
+        baseline, candidate = (groups.get((task, arm), []) for arm in _ARMS)
+        indices = baseline + candidate
+        if any(rows[i].get("isolation") == "exploratory" for i in indices):
+            raise ValueError("Saved comparison includes exploratory attempts")
+        if partial and any(rows[i].get("isolation") != "verified" for i in indices):
+            raise ValueError("Partial comparison requires verified task isolation")
+        if not _qualified(scopes[task], [rows[i] for i in indices]):
+            if matched or partial:
+                raise ValueError("Inconsistent task qualification")
+            yield f"- {_code(task)} has no qualified paired result."
             continue
-        affected = [i for pair in regressions for i in pair]
-        yield (f"- {_code(task)} regressed in **{len(regressions)}/{len(baseline)}** assigned trial pairs. "
-               f"Evidence {_evidence(affected)}. Trace coverage {_observed_coverage(rows, affected)}. "
-               "The outcome or check evidence is worse in these pairs. The records cannot establish a causal effect.")
+        left, right = [rows[i] for i in baseline], [rows[i] for i in candidate]
+        changes = task_changes(left, right)
+        improvements, regressions = [], []
+        for name, (old, new) in changes.items():
+            label = f"{name} passes" if ":" in name else name
+            (improvements if new > old else regressions).append(f"{_code(label)} {old} → {new}")
+        passed = [sum(_status(row) == "passed" for row in arm) for arm in (left, right)]
+        yield (f"- {_code(task)} verified completions **{passed[0]}/{len(left)} → {passed[1]}/{len(right)}**. "
+               f"Evidence {_evidence(indices)}. Trace coverage {_observed_coverage(rows, indices)}.")
+        for direction, observations in (("Improvements", improvements), ("Regressions", regressions)):
+            if observations:
+                yield f"  - {direction} · " + ", ".join(observations)
     yield ""
 
 
@@ -305,7 +380,7 @@ def _evidence_records(rows):
     yield "## Evidence records"
     yield ""
     yield ("Pointers locate values within the analyzed JSON. Trace summaries record counts and coverage. "
-           "They cannot establish event order, tool arguments, or what caused an outcome.")
+           "Action labels, when present, follow recorded tool completion order. They cannot establish intent or cause.")
     yield ""
     for i, row in enumerate(rows):
         pointer = f"/attempts/{i}"
@@ -320,6 +395,9 @@ def _evidence_records(rows):
             yield f"  - Failed checks at `{pointer}/failed_checks` · {checks}."
         if (count := _final_changes(row)) is not None:
             yield f"  - Changed files in the final diff at `{pointer}/files_touched` · {count}."
+        actions = (row.get("trace") or {}).get("actions")
+        if actions and valid_actions(actions):
+            yield f"  - Recorded actions at `{pointer}/trace/actions` · " + " → ".join(actions) + "."
         details = " · ".join(_trace_details(row))
         trace_coverage = _trace_coverage(row)
         yield (f"  - Trace coverage `{trace_coverage}`. Observed at `{pointer}/trace` · {details}."

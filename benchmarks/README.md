@@ -88,7 +88,11 @@ Everyday user profile symlinks must resolve to specific inputs within `HOME` or 
 
 Linux with bubblewrap provides verified native filesystem isolation. Native trials retain network access. Without bubblewrap, native runs are exploratory because Codex can still access host files beyond the copied context.
 
-`--repeats` applies to each problem in each arm. The baseline example runs three attempts. The comparison runs three baseline and three candidate attempts. With `--task implement --perspective ml`, a comparison with three repeats runs 18 attempts and produces one report. For comparable attempts, the report identifies observed correctness gains, regressions, and ties. Differences in measured correctness are inconclusive without a statistical protocol. The experiment owner decides whether to adopt a change.
+`--repeats` applies to each problem in each arm. The baseline example runs three attempts. The comparison runs three baseline and three candidate attempts. With `--task implement --perspective ml`, a comparison with three repeats runs 18 attempts and produces one report.
+
+Repeat IDs establish coverage. The report compares total completions and passed checks per task across repeats. Swapping the order of identical results leaves correctness unchanged. If every failed check has a distinct recorded ID within its attempt, the report also compares individual checks. One task can improve on one check and regress on another.
+
+When only some tasks qualify, the report keeps their comparisons in `measurement.task_pairs` and leaves `measurement.paired` null. All attempts still count in the arm summaries. Differences in measured correctness are inconclusive without a statistical protocol. The experiment owner decides whether to adopt a change.
 
 Use `--change instructions ./candidate.md` to test a complete replacement for the Git project root’s `AGENTS.md`. This requires the everyday profile and Linux with bubblewrap. The report includes the unified diff and the observed instruction text match. `--skill DIR` remains a shortcut for `--change skill DIR`.
 
@@ -150,7 +154,7 @@ A submission that fails to import fails its declared checks. API exceptions fail
 - **Workspace changes.** The final diff compares the prepared workspace with the workspace after execution and before grading. It excludes `.git` and edits that were reverted during the attempt. Binary changes count as changed files and contribute zero text lines. Unsafe or oversized snapshots make workspace change counts unavailable, and a diff that exceeds the line comparison limits can still report file counts.
 - **Time and turns.** Compare agent wall time for execution and end-to-end time for the whole attempt. Reports show setup and grading times separately. Native Codex marks agent turns as unknown because its CLI turn events lack model-response boundaries. The endpoint relay counts distinct completed model responses when it observes complete response boundaries.
 - **Coverage and spend.** The summary shows median, range, and measured attempts out of assigned attempts. A dash means unavailable. Paired differences for a metric require observations for both arms on every comparable pair in the group. Spend uses reported USD amounts only, and the report gives cost per verified completion only when every assigned attempt has reported spend and at least one passed.
-- **Trace evidence.** The attempt records retain structured trace counts, digests, and references. Keep the raw endpoint run directory private because workspaces and logs can contain task content. Review instruction replacement diffs before sharing a native report.
+- **Trace evidence.** The attempt records retain structured trace counts, digests, and references. New traces also keep up to 256 tool completions in order as `edit`, `test_passed`, `test_failed`, `test_unknown`, or `other`. These labels omit commands, arguments and file paths. Test labels reflect the exit status of recognized commands. Shell edits, wrappers and external checks may go unrecognized. Offline analysis excludes incomplete action sequences from behavioral findings. Keep the raw endpoint run directory private because workspaces and logs can contain task content. Review instruction replacement diffs before sharing a native report.
 
 ## Reuse a measured endpoint baseline
 
